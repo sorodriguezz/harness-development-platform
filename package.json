@@ -1,0 +1,31 @@
+{
+  "name": "hdp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Harness Development Platform — MVP 1: Trusted Resource Kernel",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "packageManager": "pnpm@12.18.0",
+  "bin": {
+    "hdp": "./apps/cli/main.ts"
+  },
+  "scripts": {
+    "hdp": "node apps/cli/main.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "check": "tsc --noEmit && biome check .",
+    "test": "node --test --test-concurrency=4"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
+    "@types/node": "^26.6.11",
+    "fast-check": "^4.11.0",
+    "typescript": "^7.0.2"
+  }
+}

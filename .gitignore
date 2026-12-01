@@ -1,0 +1,7 @@
+node_modules/
+.harness/state/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.DS_Store
+coverage/

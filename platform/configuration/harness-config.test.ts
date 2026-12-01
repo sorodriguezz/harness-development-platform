@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { HdpError } from '../../core/contracts/index.ts';
+import { parseHarnessConfig, tierLimits } from './harness-config.ts';
+
+describe('harness configuration', () => {
+  it('defaults to strict enforcement, the deterministic provider and the tier table of spec §13.3', () => {
+    const { config, notImplemented } = parseHarnessConfig({});
+    assert.equal(config.resources.enforcement, 'strict');
+    assert.equal(config.agents.default, 'native-governed');
+    assert.deepEqual(config.agents.governance.monitoredConsent, []);
+    assert.equal(config.resources.budgets.finalizationReservePercent, 15);
+    assert.equal(config.tasks.classification.modelAssist, false);
+    assert.deepEqual(tierLimits(config, 0), { initialTokens: 0, maxTokens: 0, maxModelCalls: 0 });
+    assert.deepEqual(tierLimits(config, 1), { initialTokens: 5_000, maxTokens: 15_000, maxModelCalls: 3 });
+    assert.deepEqual(tierLimits(config, 2), { initialTokens: 15_000, maxTokens: 60_000, maxModelCalls: 8 });
+    assert.deepEqual(tierLimits(config, 3), { initialTokens: 50_000, maxTokens: 180_000, maxModelCalls: 15 });
+    assert.deepEqual(tierLimits(config, 4), {
+      initialTokens: 150_000,
+      maxTokens: 500_000,
+      maxModelCalls: 30,
+    });
+    assert.deepEqual(tierLimits(config, 5), {
+      initialTokens: 300_000,
+      maxTokens: 1_200_000,
+      maxModelCalls: 50,
+    });
+    assert.deepEqual(notImplemented, []);
+  });
+
+  it('merges partial overrides with defaults', () => {
+    const { config } = parseHarnessConfig({
+      tasks: { tiers: { T2: { maxTokens: 30_000 } } },
+      agents: { governance: { monitoredConsent: ['claude-code'] } },
+    });
+    assert.deepEqual(tierLimits(config, 2), { initialTokens: 15_000, maxTokens: 30_000, maxModelCalls: 8 });
+    assert.deepEqual(config.agents.governance.monitoredConsent, ['claude-code']);
+    assert.equal(config.agents.governance.rejectUnobservableAgents, true);
+  });
+
+  it('accepts a full v9.0 manifest but reports the sections it does not implement', () => {
+    const { notImplemented } = parseHarnessConfig({
+      apiVersion: 'hdp.io/v1',
+      kind: 'Harness',
+      metadata: { name: 'x' },
+      context: { strategy: 'minimum-viable-context' },
+      skills: { loading: 'progressive' },
+      metaHarness: { enabled: true },
+    });
+    assert.deepEqual(notImplemented, ['context', 'metaHarness', 'skills']);
+  });
+
+  it('rejects invalid values with the path of each problem', () => {
+    assert.throws(
+      () =>
+        parseHarnessConfig({
+          resources: { enforcement: 'relaxed' },
+          tasks: { tiers: { T1: { initialTokens: 9, maxTokens: 1 } } },
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof HdpError && error.code === 'invalid-config');
+        const issues = (error.details.issues as string[]).join('\n');
+        assert.match(issues, /resources\.enforcement/);
+        assert.match(issues, /tasks\.tiers\.T1/);
+        return true;
+      },
+    );
+  });
+});
