@@ -35,6 +35,7 @@ export function opencodeServerConfigured(content: string | undefined): boolean {
 /** What marks a rule of the permission table as HDP's: it names the command of an installation. */
 const isGuardRule = (pattern: string, action: unknown): boolean =>
   action === 'deny' && (pattern.startsWith('*hdp ') || pattern.startsWith('*main.ts '));
+const OPTIONS = '-*'; // an option, with its value, between hdp and the command: --cwd DIR approve
 
 /** The rules that refuse, to the agent, the commands of `hdp` that are decisions of the person. */
 export const guardRules = (commands: string[]): Record<string, 'deny'> =>
@@ -42,6 +43,8 @@ export const guardRules = (commands: string[]): Record<string, 'deny'> =>
     commands.flatMap((name) => [
       [`*hdp ${name}*`, 'deny' as const],
       [`*main.ts ${name}*`, 'deny' as const],
+      [`*hdp ${OPTIONS} ${name}*`, 'deny' as const],
+      [`*main.ts ${OPTIONS} ${name}*`, 'deny' as const],
     ]),
   );
 

@@ -1,4 +1,13 @@
 export {
+  AGY_HOOK_NAME,
+  type AgyHooks,
+  agyHooksConfigured,
+  agyHooksWith,
+  agyHooksWithout,
+  agyServerName,
+  agyServersIn,
+} from './agy.ts';
+export {
   CLAUDE_SERVER_NAME,
   CLAUDE_TOOLS_RULE,
   type ClaudeSettingsOptions,

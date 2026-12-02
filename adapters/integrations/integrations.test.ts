@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { HdpError } from '../../core/contracts/index.ts';
 import {
+  agyHooksConfigured,
+  agyHooksWith,
+  agyHooksWithout,
+  agyServerName,
+  agyServersIn,
   claudeMcpJsonWith,
   claudeMcpJsonWithout,
   claudeServerConfigured,
@@ -203,8 +208,12 @@ describe('the file OpenCode reads', () => {
     assert.deepEqual(guarded.permission.bash, {
       '*hdp approve*': 'deny',
       '*main.ts approve*': 'deny',
+      '*hdp -* approve*': 'deny',
+      '*main.ts -* approve*': 'deny',
       '*hdp quality approve*': 'deny',
       '*main.ts quality approve*': 'deny',
+      '*hdp -* quality approve*': 'deny',
+      '*main.ts -* quality approve*': 'deny',
     });
     assert.equal(opencodeConfigWithout(json(guarded)), undefined);
 
@@ -218,6 +227,8 @@ describe('the file OpenCode reads', () => {
       '*': 'allow',
       '*hdp approve*': 'deny',
       '*main.ts approve*': 'deny',
+      '*hdp -* approve*': 'deny',
+      '*main.ts -* approve*': 'deny',
     });
     assert.equal(opencodeConfigWith(merged, COMMAND, {}, ['approve']), merged, 'adding twice adds once');
     // A command that stopped being the person's is not left behind by the next write.
@@ -238,5 +249,34 @@ describe('the file OpenCode reads', () => {
       );
     }
     assert.equal(opencodeCanGuard(undefined), true);
+  });
+});
+
+describe('the file Antigravity (agy) reads', () => {
+  const hooks = {
+    guardCommand: "'/usr/bin/node' '/opt/hdp/main.ts' hook guard",
+    stopCommand: "'/usr/bin/node' '/opt/hdp/main.ts' hook stop --agent agy",
+  };
+
+  it('adds its hook next to the ones the person has, and takes only it out', () => {
+    const created = JSON.parse(agyHooksWith(undefined, hooks));
+    assert.deepEqual(created.hdp.PreToolUse[0].matcher, 'run_command');
+    assert.deepEqual(created.hdp.Stop, [{ type: 'command', command: hooks.stopCommand, timeout: 20 }]);
+    assert.equal(agyHooksWithout(json(created)), undefined);
+    const theirs = json({ lint: { PostToolUse: [] }, other: { enabled: false } });
+    const merged = agyHooksWith(theirs, hooks);
+    assert.equal(agyHooksConfigured(merged), true);
+    assert.equal(agyHooksConfigured(theirs), false);
+    assert.equal(agyHooksWith(merged, hooks), merged, 'adding twice adds once');
+    assert.equal(agyHooksWithout(merged), theirs);
+    assert.throws(() => agyHooksWith('{ nope', hooks), refuses('invalid-config'));
+  });
+
+  it('names the server by folder, apart from the same name elsewhere, and reads the servers of the person', () => {
+    assert.match(agyServerName('/work/my app'), /^hdp-my-app-[0-9a-f]{6}$/);
+    assert.notEqual(agyServerName('/a/app'), agyServerName('/b/app'));
+    assert.deepEqual(agyServersIn('{"mcpServers":{"a":{},"b":{}}}'), ['a', 'b']);
+    assert.deepEqual(agyServersIn('{ nope'), []);
+    assert.deepEqual(agyServersIn(undefined), []);
   });
 });

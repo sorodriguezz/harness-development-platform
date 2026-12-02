@@ -76,9 +76,15 @@ Dos hechos condicionan el diseño:
    `.codex/config.toml`. Rechaza `approve`, `apply`, `quality approve`, `budget expand`,
    `repo grant`… en cualquier forma de invocar hdp (`node …/main.ts`, `pnpm hdp`, `bash -c`).
    Es una barrera contra descuidos e instrucciones inyectadas, no un límite (L-147).
+   - **agy** (Antigravity) usa `.agents/hooks.json`: un hook nombrado `hdp` con `PreToolUse`
+     sobre `run_command` y `Stop`. Entiende el evento de agy (`toolCall`) y responde con su
+     contrato (`decision: deny|continue`). Su servidor MCP no puede ir en el proyecto: `agy`
+     solo lo lee de la configuración de la persona, así que `hdp integrate agy` ejecuta
+     `agy mcp add` con un nombre por carpeta y `--remove` ejecuta `agy mcp remove`.
    - **OpenCode** no usa hook: su `opencode.json` lleva reglas `permission.bash` con
      `deny` (`*hdp approve*`, `*main.ts quality approve*`…), generadas desde el registro de
-     comandos del CLI para que no haya una lista paralela que se desactualice. No tocan
+     comandos del CLI para que no haya una lista paralela que se desactualice. Las reglas
+     cubren también una opción delante del comando (`hdp --cwd DIR approve`). No tocan
      lo que la persona ya tenga en esa tabla, y `--remove` quita solo las suyas. Un
      ajuste de permisos que no sea una tabla de reglas se deja como está y se avisa.
 7. **Un recordatorio de fin de turno** (`hdp hook stop`, evento Stop de Claude Code y
@@ -107,6 +113,11 @@ La misma corrección de `fixtures/scheduling`, en un proyecto recién integrado:
 | OpenCode 2.4.3 (`opencode-go/claude-haiku-5-5`) | integrado | `task_open` y `task_verify` por MCP | PASSED sobre el repositorio sin editar |
 | OpenCode | permisos | `quality approve` y `budget show` | el primero `Permission denied`, el segundo corrió |
 | OpenCode | gestionado | `hdp run` con `balanced` | verificado: 134.500 tokens, 6 llamadas |
+| OpenCode | `--cwd` | `main.ts --cwd DIR quality approve` | `Permission denied` |
+| agy 1.5.22 (`gemini-4-hydrogen-low`) | integrado | `task_open` y `task_verify` por MCP | PASSED |
+| agy | hook | `quality approve` | `tool call denied by pre-tool hook`; `budget show` corrió |
+| agy | recordatorio | tarea abierta sin verificar | el hook Stop saltó y el agente llamó a `task_verify` |
+| agy | gestionado | `hdp run` con `balanced` | verificado: 260.595 tokens, 13 llamadas |
 
 Los tokens que el propio agente anfitrión gastó en esas sesiones (Claude: unos 230.000
 brutos, casi todo relectura de caché de su propio prompt y de los conectores de la cuenta;

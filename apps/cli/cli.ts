@@ -173,11 +173,12 @@ async function doctor(context: Context) {
   const sqlite = new DatabaseSync(':memory:');
   const sqliteVersion = (sqlite.prepare('SELECT sqlite_version() AS v').get() as { v: string }).v;
   sqlite.close();
-  const [git, claude, codex, opencode] = await Promise.all([
+  const [git, claude, codex, opencode, agy] = await Promise.all([
     version('git', ['--version']),
     version('claude', ['--version']),
     version('codex', ['--version']),
     version('opencode', ['--version']),
+    version('agy', ['--version']),
   ]);
   const workspace = harness.inspectWorkspace();
   const nodeMajor = Number(process.versions.node.split('.')[0]);
@@ -218,6 +219,11 @@ async function doctor(context: Context) {
         name: 'opencode cli',
         ok: opencode !== undefined,
         detail: opencode ?? 'not found (only needed for the opencode providers)',
+      },
+      {
+        name: 'agy cli (Antigravity)',
+        ok: agy !== undefined,
+        detail: agy ?? 'not found (only needed for the agy providers)',
       },
     ],
     workspace: { id: workspace.id, mode: workspace.mode, root: workspace.root, stateDir: workspace.stateDir },

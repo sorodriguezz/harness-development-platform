@@ -56,6 +56,14 @@ describe('opencode result contract (captured from opencode 2.4.3)', () => {
     assert.deepEqual([usage.tokens.precision, usage.modelCalls], ['reported', 1]);
   });
 
+  it('adds the reasoning to the output: it is not inside it', () => {
+    const step = (output: number, reasoning: number) =>
+      `{"type":"step_finish","part":{"reason":"stop","tokens":{"input":1,"output":${output},"reasoning":${reasoning},"cache":{"read":10,"write":0}}}}\n`;
+    const usage = mapUsage(parseExecution(step(163, 428)), 1);
+    assert.equal(usage.tokens.totalTokens, 1 + 10 + 163 + 428);
+    assert.equal(usage.tokens.reasoningTokens, 428);
+  });
+
   it('reads an agent that took steps: its last words and one model call per step', () => {
     const execution = parseExecution(fixture('run-agentic.jsonl'));
     assert.equal(execution.steps.length, 3);
@@ -124,6 +132,7 @@ describe('opencode adapter', () => {
     }).invoke(request, new AbortController().signal);
     const seen = JSON.parse(response.text) as {
       args: string[];
+      permission: Record<string, string>;
       hasApiKey: boolean;
       cwd: string;
       cwdEntries: number;
@@ -135,6 +144,15 @@ describe('opencode adapter', () => {
     assert.equal(args[args.indexOf('--format') + 1], 'json');
     assert.ok(args.includes('--archived'));
     assert.equal(args.includes('--auto'), false);
+    assert.ok(args.includes('--standalone'));
+    // Nothing is edited, run or fetched by a call that only answers.
+    assert.deepEqual(seen.permission, {
+      read: 'allow',
+      edit: 'deny',
+      bash: 'deny',
+      webfetch: 'deny',
+      external_directory: 'deny',
+    });
     assert.equal(args[args.indexOf('-m') + 1], 'opencode-go/test-model');
     assert.equal(args.at(-1), 'be terse\n\nsay ok');
     assert.equal(existsSync(seen.cwd), false, 'the empty directory is removed');
@@ -179,7 +197,7 @@ describe('opencode adapter', () => {
 describe('opencode as an agent in a working directory', () => {
   const workdir = () => mkdtempSync(join(tmpdir(), 'hdp-opencode-test-'));
 
-  it('needs an isolated working directory, and runs its tools without asking in it', async () => {
+  it('needs an isolated working directory, where it may edit but not run commands', async () => {
     const agent = adapter('echo', {}, true);
     const refused = await failure(agent.invoke(request, new AbortController().signal));
     assert.deepEqual([refused.kind, refused.usageKnownZero], ['api-error', true]);
@@ -189,8 +207,13 @@ describe('opencode as an agent in a working directory', () => {
         { ...request, workingDirectory: cwd },
         new AbortController().signal,
       );
-      const seen = JSON.parse(response.text) as { args: string[]; cwd: string };
-      assert.ok(seen.args.includes('--auto'));
+      const seen = JSON.parse(response.text) as {
+        args: string[];
+        cwd: string;
+        permission: Record<string, string>;
+      };
+      assert.equal(seen.args.includes('--auto'), false);
+      assert.deepEqual([seen.permission.edit, seen.permission.bash], ['allow', 'deny']);
       assert.equal(seen.cwd, realpathSync(cwd));
     } finally {
       rmSync(cwd, { recursive: true, force: true });

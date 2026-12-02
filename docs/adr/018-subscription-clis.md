@@ -86,7 +86,6 @@ lectura de caché), y por eso se sumó el contexto del tier: con la regla actual
   de la copia (L-143).
 - Con un CLI consentido, `hdp audit system` no certifica: AUD-03 queda «no verificable»
   (L-145). Es coherente con §13.5.
-- No hay adaptador para Gemini: su CLI no está instalado (M-69).
 
 ## OpenCode (2.4.3)
 
@@ -102,8 +101,29 @@ que lee al menos lo que leyó la última, pasaría del tope, y se cobra lo obser
   unos 15.400 tokens propios del CLI (`OPENCODE_CALL_OVERHEAD = 15.300`).
 - El modelo se nombra en la configuración; el de OpenCode por defecto puede estar vetado
   por la cuenta y HDP no cambia ese ajuste.
-- El modo agente usa `--auto` dentro de la copia aislada (L-155); el no agente corre en un
-  directorio vacío.
-- `reasoning` no se suma a `output` porque no se pudo comprobar que no lo incluya (L-157).
+- El modo agente no usa `--auto`: se le da, solo para esa ejecución, una tabla de permisos
+  (`OPENCODE_CONFIG_CONTENT`, con `--standalone` porque el servicio de fondo conserva el
+  entorno con el que arrancó) que permite leer y editar y niega shell, red y rutas externas
+  (L-155). El que solo responde corre en un directorio vacío y sin edición.
+- `reasoning` no está dentro de `output` (en cuatro pasos era mayor que él) y se suma (L-157).
 - Corrida real: `hdp run` con `balanced` terminó y verificó con 134.500 tokens y 6 llamadas;
   con `economical` y tope de 102.000 se detuvo tras 5 llamadas, sin terminar.
+
+## Antigravity (`agy` 1.5.22), los modelos Gemini
+
+`agy -p "<mensaje>" --output-format stream-json [--model M] [--settings JSON]` emite un evento
+por línea: `init`, `step_update` y `result`. Cada respuesta del modelo (`step_type:
+agent_response`, estado `DONE`) trae su `usage` exacto; los pasos de herramienta no. HDP los
+lee mientras llegan y, cuando el agente arranca una herramienta (habrá otra llamada, que lee
+al menos lo que leyó la última), detiene el proceso si pasaría del tope y cobra lo observado.
+
+- `input_tokens` no incluye la lectura de caché y `total_tokens` la deja fuera: HDP la suma.
+  `thinking_tokens` está dentro de `output_tokens` y no se suma.
+- Una llamada sin trabajo lee unos 10.650 tokens propios del CLI (`AGY_CALL_OVERHEAD =
+  10.500`).
+- `--settings` acepta, solo para esa ejecución, `permissions.deny`/`allow`. HDP niega
+  `command(*)` y `read_url(*)` (y `write_file(*)` si la llamada solo responde). En su modo
+  predeterminado `agy -p` sí ejecuta comandos de shell, y `--sandbox` no bastó: el agente
+  puede pedir saltárselo y escribió fuera de la copia (L-159 sobre la búsqueda web).
+- Corrida real: `hdp run` con `balanced` terminó y verificó con 260.595 tokens (cache read
+  casi todo) y 13 llamadas.

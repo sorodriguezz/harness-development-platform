@@ -72,6 +72,7 @@ switch (mode) {
       part: {
         text: JSON.stringify({
           args: process.argv.slice(2),
+          permission: JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}').permission,
           hasApiKey: 'ANTHROPIC_API_KEY' in process.env || 'OPENAI_API_KEY' in process.env,
           cwd: process.cwd(),
           cwdEntries: readdirSync('.').length,

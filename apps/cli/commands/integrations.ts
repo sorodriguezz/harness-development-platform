@@ -71,24 +71,35 @@ export const integrationCommands: Record<string, Command> = {
     async run() {
       const chunks: Buffer[] = [];
       for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-      let event: { tool_name?: string; tool_input?: { command?: unknown } } = {};
+      let event: {
+        tool_name?: string;
+        tool_input?: { command?: unknown };
+        toolCall?: { name?: string; args?: { CommandLine?: unknown } };
+      } = {};
       try {
         event = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch {
         return undefined; // not an event we know: say nothing, the agent proceeds as it would
       }
-      const line = event.tool_input?.command;
-      if (event.tool_name !== 'Bash' || typeof line !== 'string') return undefined;
+      // The event of Antigravity (`toolCall`) or the one of Claude Code and Codex.
+      const antigravity = event.toolCall !== undefined;
+      const line = antigravity ? event.toolCall?.args?.CommandLine : event.tool_input?.command;
+      const isShell = antigravity ? event.toolCall?.name === 'run_command' : event.tool_name === 'Bash';
+      if (!isShell || typeof line !== 'string') return undefined;
       const verdict = guardShellCommand(line);
       if (verdict.allowed) return undefined;
       process.stdout.write(
-        `${JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: 'PreToolUse',
-            permissionDecision: 'deny',
-            permissionDecisionReason: verdict.reason,
-          },
-        })}\n`,
+        `${JSON.stringify(
+          antigravity
+            ? { decision: 'deny', reason: verdict.reason }
+            : {
+                hookSpecificOutput: {
+                  hookEventName: 'PreToolUse',
+                  permissionDecision: 'deny',
+                  permissionDecisionReason: verdict.reason,
+                },
+              },
+        )}\n`,
       );
       return undefined;
     },
@@ -101,14 +112,14 @@ export const integrationCommands: Record<string, Command> = {
     async run(context) {
       const chunks: Buffer[] = [];
       for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-      let event: { stop_hook_active?: boolean } = {};
+      let event: { stop_hook_active?: boolean; hookEventName?: string; continuationActive?: boolean } = {};
       try {
         event = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch {
         return undefined;
       }
       // Already continuing because of this hook: let it end, so it can never loop.
-      if (event.stop_hook_active) return undefined;
+      if (event.stop_hook_active || event.continuationActive) return undefined;
       let taskId: string | undefined;
       try {
         const harness = await context.harness();
@@ -119,12 +130,11 @@ export const integrationCommands: Record<string, Command> = {
         return undefined; // HDP unavailable: never hold the agent back for that
       }
       if (!taskId) return undefined;
-      process.stdout.write(
-        `${JSON.stringify({
-          decision: 'block',
-          reason: `${taskId} was opened through HDP and its change has no passing verification. Call task_verify for ${taskId} and fix what it lists; if you changed nothing, say so.`,
-        })}\n`,
-      );
+      const reason = `${taskId} was opened through HDP and its change has no passing verification. Call task_verify for ${taskId} and fix what it lists; if you changed nothing, say so.`;
+      // Antigravity names its events; Claude Code and Codex do not.
+      const answer =
+        event.hookEventName === 'Stop' ? { decision: 'continue', reason } : { decision: 'block', reason };
+      process.stdout.write(`${JSON.stringify(answer)}\n`);
       return undefined;
     },
   },

@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { homedir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
+import { AgyAdapter } from '../../adapters/agents/agy/index.ts';
 import { ClaudeCodeAdapter } from '../../adapters/agents/claude-code/index.ts';
 import { CodexAdapter } from '../../adapters/agents/codex/index.ts';
 import { OpenCodeAdapter } from '../../adapters/agents/opencode/index.ts';
@@ -452,6 +453,8 @@ function defaultProviders(env: NodeJS.ProcessEnv, models: Record<string, ModelSe
   const agent = models['claude-code-agent'] ?? claude;
   const codex = models.codex;
   const codexAgent = models['codex-agent'] ?? codex;
+  const agy = models.agy;
+  const agyAgent = models['agy-agent'] ?? agy;
   const opencode = models.opencode;
   const opencodeAgent = models['opencode-agent'] ?? opencode;
   // Real inference goes through the CLIs the user is logged in to with a subscription.
@@ -479,6 +482,17 @@ function defaultProviders(env: NodeJS.ProcessEnv, models: Record<string, ModelSe
       agentic: true,
       ...(codexAgent?.default ? { defaultModel: codexAgent.default } : {}),
       effort: codexAgent?.effort ?? 'medium',
+    }),
+    new AgyAdapter({
+      env,
+      ...(agy?.default ? { defaultModel: agy.default } : {}),
+      ...(agy?.effort ? { effort: agy.effort } : {}),
+    }),
+    new AgyAdapter({
+      env,
+      agentic: true,
+      ...(agyAgent?.default ? { defaultModel: agyAgent.default } : {}),
+      ...(agyAgent?.effort ? { effort: agyAgent.effort } : {}),
     }),
     new OpenCodeAdapter({ env, ...(opencode?.default ? { defaultModel: opencode.default } : {}) }),
     new OpenCodeAdapter({

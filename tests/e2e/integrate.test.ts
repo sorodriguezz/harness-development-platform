@@ -305,6 +305,7 @@ describe('two agents in one project', () => {
             ['claude-code', true, 'AGENTS.md'],
             ['codex', true, 'AGENTS.md'],
             ['opencode', false, null],
+            ['agy', false, null],
           ],
         );
 
@@ -523,4 +524,130 @@ describe('hdp integrate opencode', () => {
       });
       assert.deepEqual(await status(), []);
     }));
+});
+
+describe('hdp integrate agy', () => {
+  // A stand-in for the `agy` of the person: it keeps its MCP servers where the real one does.
+  const FAKE_AGY = `#!/bin/sh
+file="$HOME/.gemini/config/mcp_config.json"
+mkdir -p "$(dirname "$file")"
+[ -f "$file" ] || echo '{"mcpServers":{}}' > "$file"
+case "$1 $2" in
+  "mcp add") shift 2; while [ "$1" = "-e" ]; do shift 2; done; name="$1"
+    "$NODE" -e 'const f=process.argv[1],n=process.argv[2];const d=JSON.parse(require("fs").readFileSync(f));d.mcpServers[n]={command:"x"};require("fs").writeFileSync(f,JSON.stringify(d))' "$file" "$name";;
+  "mcp remove")
+    "$NODE" -e 'const f=process.argv[1],n=process.argv[2];const d=JSON.parse(require("fs").readFileSync(f));delete d.mcpServers[n];require("fs").writeFileSync(f,JSON.stringify(d))' "$file" "$3";;
+esac
+`;
+
+  async function withAgy(
+    body: (context: Project & { home: string; servers: () => string[] }) => Promise<void>,
+  ) {
+    const bin = tempDir('hdp-agy-bin-');
+    const home = tempDir('hdp-agy-home-');
+    writeFileSync(join(bin, 'agy'), FAKE_AGY, { mode: 0o755 });
+    const context = await project();
+    const env = {
+      ...context.env,
+      HOME: home,
+      NODE: process.execPath,
+      PATH: `${bin}:${process.env.PATH}`,
+    };
+    const hdp = async (...args: string[]) => {
+      const result = await runCli([...args, '--json'], { cwd: context.root, env });
+      return {
+        ...result,
+        changes: Object.fromEntries(
+          (result.json?.files ?? []).map((file: { path: string; change: string }) => [
+            file.path,
+            file.change,
+          ]),
+        ),
+      };
+    };
+    const servers = () => {
+      const file = join(home, '.gemini/config/mcp_config.json');
+      return existsSync(file) ? Object.keys(JSON.parse(readFileSync(file, 'utf8')).mcpServers) : [];
+    };
+    try {
+      await body({ ...context, env, hdp, home, servers });
+    } finally {
+      context.dispose();
+      cleanup(bin, home);
+    }
+  }
+
+  it('writes the hooks of the project, registers the server with agy, and takes both out', () =>
+    withAgy(async ({ read, hdp, status, servers }) => {
+      const result = await hdp('integrate', 'agy');
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(result.changes, {
+        '.agents/hooks.json': 'created',
+        'AGENTS.md': 'created',
+        '.git/info/exclude': 'updated',
+      });
+      const hooks = JSON.parse(read('.agents/hooks.json') ?? '').hdp;
+      assert.equal(hooks.PreToolUse[0].matcher, 'run_command');
+      assert.match(hooks.PreToolUse[0].hooks[0].command, /hook guard$/);
+      assert.match(hooks.Stop[0].command, /hook stop --agent agy$/);
+      assert.equal(servers().length, 1);
+      assert.match(servers()[0] as string, /^hdp-app-[0-9a-f]{6}$/);
+      assert.deepEqual(await status(), ['?? AGENTS.md']);
+      // It says where the server lives: the configuration of the person, not the project.
+      assert.ok(result.json.notes.some((note: string) => /agy mcp add/.test(note)));
+
+      const listed = await hdp('integrate');
+      const row = listed.json.find((item: { agent: string }) => item.agent === 'agy');
+      assert.equal(row.configured, true);
+
+      const removed = await hdp('integrate', 'agy', '--remove');
+      assert.deepEqual(removed.changes, {
+        '.agents/hooks.json': 'removed',
+        'AGENTS.md': 'removed',
+        '.git/info/exclude': 'updated',
+      });
+      assert.deepEqual(servers(), []);
+      assert.deepEqual(await status(), []);
+    }));
+
+  it('keeps the hooks the person already has', () =>
+    withAgy(async ({ root, read, hdp }) => {
+      const theirs = json({
+        lint: { PostToolUse: [{ matcher: 'run_command', hooks: [{ command: 'lint.sh' }] }] },
+      });
+      mkdirSync(join(root, '.agents'), { recursive: true });
+      writeFileSync(join(root, '.agents/hooks.json'), theirs);
+      assert.equal((await hdp('integrate', 'agy')).code, 0);
+      const merged = JSON.parse(read('.agents/hooks.json') ?? '');
+      assert.deepEqual(Object.keys(merged), ['lint', 'hdp']);
+      await hdp('integrate', 'agy', '--remove');
+      assert.equal(read('.agents/hooks.json'), theirs);
+    }));
+
+  it("refuses the commands that are the person's with the event of agy, and answers its Stop hook", async () => {
+    const run = (args: string[], input: unknown) =>
+      new Promise<string>((resolve) => {
+        const child = spawn(process.execPath, [CLI, ...args], { stdio: ['pipe', 'pipe', 'ignore'] });
+        let out = '';
+        child.stdout.on('data', (chunk) => {
+          out += chunk;
+        });
+        child.on('close', () => resolve(out));
+        child.stdin.end(JSON.stringify(input));
+      });
+    const denied = await run(['hook', 'guard'], {
+      toolCall: { name: 'run_command', args: { CommandLine: 'hdp quality approve app' } },
+    });
+    assert.equal(JSON.parse(denied).decision, 'deny');
+    assert.match(JSON.parse(denied).reason, /decision of the person/);
+    const allowed = await run(['hook', 'guard'], {
+      toolCall: { name: 'run_command', args: { CommandLine: 'hdp budget show TASK-0001' } },
+    });
+    assert.equal(allowed, '');
+    // A Stop that a hook already kept going once is let end.
+    assert.equal(
+      await run(['hook', 'stop', '--agent', 'agy'], { hookEventName: 'Stop', continuationActive: true }),
+      '',
+    );
+  });
 });

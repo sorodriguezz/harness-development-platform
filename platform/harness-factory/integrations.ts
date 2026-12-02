@@ -3,11 +3,17 @@
 // Turning it on is an act of the person: it lets that agent open, verify and delegate tasks
 // with their authority (see session.ts for what bounds it). Everything written is a file of
 // the project that can be read, and `remove` takes out exactly what was put in.
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   AGENT_INSTRUCTIONS,
+  agyHooksConfigured,
+  agyHooksWith,
+  agyHooksWithout,
+  agyServerName,
+  agyServersIn,
   claudeMcpJsonWith,
   claudeMcpJsonWithout,
   claudeServerConfigured,
@@ -32,7 +38,7 @@ import { HdpError, type Principal } from '../../core/contracts/index.ts';
 import type { AssuranceUseCases } from './assurance.ts';
 import type { HarnessParts } from './harness.ts';
 
-export const INTEGRATION_AGENTS = ['claude-code', 'codex', 'opencode'] as const;
+export const INTEGRATION_AGENTS = ['claude-code', 'codex', 'opencode', 'agy'] as const;
 export type IntegrationAgent = (typeof INTEGRATION_AGENTS)[number];
 
 export interface IntegrateOptions {
@@ -89,12 +95,15 @@ const AGENT_PROVIDERS: Record<IntegrationAgent, { default: string; runs: string;
   'claude-code': { default: 'claude-code', runs: 'claude-code-agent' },
   codex: { default: 'codex', runs: 'codex-agent' },
   opencode: { default: 'opencode', runs: 'opencode-agent', needsModel: true },
+  agy: { default: 'agy', runs: 'agy-agent' },
 };
 const COMMANDS: Record<IntegrationAgent, string> = {
   'claude-code': 'claude',
   codex: 'codex',
   opencode: 'opencode',
+  agy: 'agy',
 };
+const AGY_HOOKS = '.agents/hooks.json';
 const OPENCODE_CONFIG = 'opencode.json';
 /** The hook command: this installation of hdp, quoted for a shell, and the guard. */
 const hookCommand = (command: string[], hook: 'guard' | 'stop', agent: string): string =>
@@ -110,6 +119,7 @@ const PERSONAL_FILES: Record<IntegrationAgent, string[]> = {
   'claude-code': [CLAUDE_MCP, CLAUDE_SETTINGS],
   codex: [CODEX_CONFIG],
   opencode: [OPENCODE_CONFIG],
+  agy: [AGY_HOOKS],
 };
 /** Where the state lives. An agent may start its servers without the variables of the shell. */
 const STATE_VARIABLES = ['HDP_STATE_DIR', 'XDG_STATE_HOME'] as const;
@@ -226,7 +236,70 @@ export class IntegrationUseCases {
   #configured(agent: IntegrationAgent): boolean {
     if (agent === 'claude-code') return claudeServerConfigured(this.#read(CLAUDE_MCP));
     if (agent === 'codex') return codexServerConfigured(this.#read(CODEX_CONFIG));
+    if (agent === 'agy') return agyHooksConfigured(this.#read(AGY_HOOKS));
     return opencodeServerConfigured(this.#read(OPENCODE_CONFIG));
+  }
+
+  /** Where the person's own `agy` keeps its trusted folders and MCP servers. Only read here. */
+  #agyFile(...path: string[]): string | undefined {
+    const { env } = this.#parts;
+    try {
+      return readFileSync(join(env.HOME ?? homedir(), '.gemini', ...path), 'utf8');
+    } catch {
+      return undefined;
+    }
+  }
+
+  #agyTrusts(): boolean {
+    const text = this.#agyFile('antigravity-cli', 'settings.json');
+    try {
+      const trusted = (JSON.parse(text ?? '{}') as { trustedWorkspaces?: unknown }).trustedWorkspaces;
+      return (
+        Array.isArray(trusted) &&
+        trusted.some((path) => path === this.#root || this.#root.startsWith(`${String(path)}/`))
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  #agyRegistered(): boolean {
+    return agyServersIn(this.#agyFile('config', 'mcp_config.json')).includes(agyServerName(this.#root));
+  }
+
+  /** Runs the CLI of the person; what it says is returned, never thrown. */
+  #agy(args: string[]): { ok: boolean; output: string } {
+    try {
+      const output = execFileSync('agy', args, {
+        env: this.#parts.env,
+        encoding: 'utf8',
+        timeout: 20_000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return { ok: true, output };
+    } catch (error) {
+      return { ok: false, output: String((error as { stderr?: unknown }).stderr ?? error).trim() };
+    }
+  }
+
+  #agyUnregister(): string {
+    const name = agyServerName(this.#root);
+    const out = this.#agy(['mcp', 'remove', name]);
+    return out.ok
+      ? `Removed the MCP server \`${name}\` from agy.`
+      : `Could not remove the MCP server from agy (${out.output.slice(0, 200)}). Run: agy mcp remove ${name}`;
+  }
+
+  /** `agy` keeps its servers in the configuration of the person: its own command writes there. */
+  #agyRegister(command: string[], environment: Record<string, string>): string {
+    const name = agyServerName(this.#root);
+    if (this.#agyRegistered()) this.#agy(['mcp', 'remove', name]);
+    const [program, ...rest] = [...command, '--cwd', this.#root];
+    const flags = Object.entries(environment).flatMap(([key, value]) => ['-e', `${key}=${value}`]);
+    const added = this.#agy(['mcp', 'add', ...flags, name, '--', program as string, ...rest]);
+    return added.ok
+      ? `Registered the MCP server \`${name}\` with \`agy mcp add\` (agy keeps its servers in your own configuration, for every folder).`
+      : `Could not register the MCP server with agy (${added.output.slice(0, 200)}). Run: agy mcp add ${flags.join(' ')} ${name} -- ${[program, ...rest].join(' ')}`;
   }
 
   /** The instruction file an agent reads here. Claude Code may take its own from AGENTS.md. */
@@ -321,6 +394,23 @@ export class IntegrationUseCases {
       notes.push(
         'Hooks: one refuses, in that session, the `hdp` commands that are decisions of the person; another reminds the agent, once, to call task_verify before it finishes.',
       );
+    } else if (agent === 'agy') {
+      const hooks = this.#read(AGY_HOOKS);
+      const base = hooks === undefined ? undefined : (agyHooksWithout(hooks) ?? undefined);
+      planned.push([
+        AGY_HOOKS,
+        agyHooksWith(base, {
+          guardCommand: hookCommand(options.command, 'guard', agent),
+          stopCommand: hookCommand(options.command, 'stop', agent),
+        }),
+      ]);
+      notes.push(
+        'Hooks: one refuses, in that session, the `hdp` commands that are decisions of the person; another reminds the agent, once, to call task_verify before it finishes.',
+      );
+      if (!this.#agyTrusts())
+        notes.push(
+          'agy runs the hooks of a folder only after you trust it: start `agy` here once and accept. HDP only reads that list.',
+        );
     } else if (agent === 'opencode') {
       const existing = this.#read(OPENCODE_CONFIG);
       const guard = options.personOnly ?? [];
@@ -368,12 +458,13 @@ export class IntegrationUseCases {
       );
 
     const files = planned.map(([path, content]) => this.#write(path, content));
+    if (agent === 'agy') notes.push(this.#agyRegister(command, environment));
     if (files.some((file) => file.path === instructions && file.change !== 'unchanged'))
       notes.push(
         `Commit ${instructions}: a file that is not committed counts as part of the change of the next task.`,
       );
     notes.push(
-      `Start \`${COMMANDS[agent]}\` in this directory. HDP is the MCP server \`hdp\`; a session that was already open has to be restarted.`,
+      `Start \`${COMMANDS[agent]}\` in this directory. HDP is the MCP server \`${agent === 'agy' ? agyServerName(this.#root) : 'hdp'}\`; a session that was already open has to be restarted.`,
     );
     return this.#record({ agent, action: 'configured', root: this.#root, files, notes });
   }
@@ -389,6 +480,9 @@ export class IntegrationUseCases {
       if (mcp !== undefined) planned.push([CLAUDE_MCP, claudeMcpJsonWithout(mcp)]);
       const settings = this.#read(CLAUDE_SETTINGS);
       if (settings !== undefined) planned.push([CLAUDE_SETTINGS, claudeSettingsWithout(settings)]);
+    } else if (agent === 'agy') {
+      const hooks = this.#read(AGY_HOOKS);
+      if (hooks !== undefined) planned.push([AGY_HOOKS, agyHooksWithout(hooks)]);
     } else if (agent === 'opencode') {
       const config = this.#read(OPENCODE_CONFIG);
       if (config !== undefined) planned.push([OPENCODE_CONFIG, opencodeConfigWithout(config)]);
@@ -409,9 +503,12 @@ export class IntegrationUseCases {
     if (excluded) planned.push(excluded);
 
     const files = planned.map(([path, content]) => this.#write(path, content));
-    const notes = files.some((file) => file.change !== 'unchanged')
-      ? ['A session of the agent that was already open keeps the server until it is restarted.']
-      : [`${agent} was not integrated here: nothing was changed.`];
+    const unregistered = agent === 'agy' && this.#agyRegistered() ? this.#agyUnregister() : undefined;
+    const notes =
+      files.some((file) => file.change !== 'unchanged') || unregistered
+        ? ['A session of the agent that was already open keeps the server until it is restarted.']
+        : [`${agent} was not integrated here: nothing was changed.`];
+    if (unregistered) notes.push(unregistered);
     return this.#record({ agent, action: 'removed', root: this.#root, files, notes });
   }
 
@@ -426,6 +523,12 @@ export class IntegrationUseCases {
       if (configured && !instructed) notes.push(`${file} does not tell the agent to use HDP`);
       if (agent === 'codex' && configured && !codexTrusts(this.#codexUserConfig(), this.#root))
         notes.push('Codex does not trust this project yet, so it ignores its configuration');
+      if (agent === 'agy' && configured) {
+        if (!this.#agyRegistered())
+          notes.push('the MCP server is not registered in agy: run `hdp integrate agy` again');
+        if (!this.#agyTrusts())
+          notes.push('agy does not trust this folder yet, so it does not run its hooks');
+      }
       return {
         agent,
         configured,

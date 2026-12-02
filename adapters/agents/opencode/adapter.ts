@@ -53,6 +53,21 @@ const errorSchema = z.looseObject({
   error: z.looseObject({ message: z.string().optional(), type: z.string().optional() }),
 });
 
+/**
+ * What the CLI may do in a run of HDP, as a permission table given to it for that run only
+ * (never written to a file of the project, where it would count as part of the change). The
+ * agent edits the files of its copy; it has no shell, no network and no path outside it.
+ */
+export const permissionsFor = (agentic: boolean) => ({
+  permission: {
+    read: 'allow',
+    edit: agentic ? 'allow' : 'deny',
+    bash: 'deny',
+    webfetch: 'deny',
+    external_directory: 'deny',
+  },
+});
+
 export type OpenCodeTokens = z.infer<typeof tokensSchema>;
 
 export interface OpenCodeExecution {
@@ -90,7 +105,7 @@ export function finishedStep(line: string): OpenCodeTokens | undefined {
 
 /** What a step read: the context that goes into the model, cached or not. */
 export const readBy = (step: OpenCodeTokens): number => step.input + step.cache.read + step.cache.write;
-const totalOf = (step: OpenCodeTokens): number => readBy(step) + step.output;
+const totalOf = (step: OpenCodeTokens): number => readBy(step) + step.output + step.reasoning;
 
 /**
  * Reads what `opencode run --format json` printed. A shape HDP does not recognize is an
@@ -144,9 +159,9 @@ export function parseExecution(stdout: string): OpenCodeExecution {
 
 /**
  * Maps the steps to normalized usage without double counting: `input` is the part that was
- * not cached, so the cache reads and writes are added to it. Reasoning is taken as a
- * breakdown of output, as the other CLIs report it (not verified for this one: it was 48
- * tokens of 5,300 in the one run that reported any).
+ * not cached, so the cache reads and writes are added to it. `reasoning` is NOT inside
+ * `output`: in four of the eight measured steps that reported any, it was larger than
+ * `output` (428 against 163, 545 against 157), so it is added to it.
  */
 export function mapUsage(execution: OpenCodeExecution, wallTimeMs: number): ResourceUsage {
   return observedUsage(execution.steps, wallTimeMs, 'reported');
@@ -164,7 +179,7 @@ export function observedUsage(
       uncachedInputTokens: sum((step) => step.input),
       cacheReadTokens: sum((step) => step.cache.read),
       cacheWriteTokens: sum((step) => step.cache.write),
-      outputTokens: sum((step) => step.output),
+      outputTokens: sum((step) => step.output + step.reasoning),
       reasoningTokens: sum((step) => step.reasoning),
       source: 'provider',
       precision,
@@ -182,8 +197,7 @@ export interface OpenCodeOptions {
   defaultModel?: string;
   env?: NodeJS.ProcessEnv;
   /**
-   * Agentic mode: the CLI may read, run commands and edit files in the working directory of
-   * the request. That directory must be an isolated copy of a candidate.
+   * Agentic mode: the CLI may read and edit files in the working directory of the request. That directory must be an isolated copy of a candidate.
    */
   agentic?: boolean;
 }
@@ -234,11 +248,11 @@ export class OpenCodeAdapter implements ModelProvider {
         'outputLimit: the CLI has no limit for the output of a call.',
         `contextControl: about ${OPENCODE_CALL_OVERHEAD} input tokens of its own instructions and tools go with every model call, most of them from the cache.`,
         'cancellation: the process is killed; the steps that finished are charged, the one running is not.',
-        'sandboxCompatibility: none. With --auto the CLI runs its tools without asking, with the permissions of this user, and its own sandbox is not used. Only an isolated copy of the repository confines what it edits.',
+        'sandboxCompatibility: none, and none is needed: the run gets a permission table that allows reading and, in agent mode, editing, and denies the shell, the network and paths outside the working directory. Only an isolated copy of the repository confines what it edits.',
         'The model is the one named in configuration: the default of the CLI can be gated by account settings HDP does not touch.',
         ...(this.#agentic
           ? [
-              'Agentic mode: the CLI runs its own loop (reads, shell commands and edits) inside the working directory. HDP does not intercept them; it inspects the resulting changes and reverts what is out of scope.',
+              'Agentic mode: the CLI runs its own loop (reads and edits, without a shell) inside the working directory. HDP does not intercept them; it inspects the resulting changes and reverts what is out of scope.',
             ]
           : []),
       ],
@@ -268,11 +282,12 @@ export class OpenCodeAdapter implements ModelProvider {
     const args = [
       ...this.#command.slice(1),
       'run',
+      // A private server: the background one keeps the environment it was started with.
+      '--standalone',
       '--format',
       'json',
       // Nothing of the session stays in the user's lists.
       '--archived',
-      ...(this.#agentic ? ['--auto'] : []),
       '-m',
       model,
       prompt,
@@ -300,7 +315,10 @@ export class OpenCodeAdapter implements ModelProvider {
     signal: AbortSignal,
     started: number,
   ): Promise<string> {
-    const env: NodeJS.ProcessEnv = { ...this.#env };
+    const env: NodeJS.ProcessEnv = {
+      ...this.#env,
+      OPENCODE_CONFIG_CONTENT: JSON.stringify(permissionsFor(this.#agentic)),
+    };
     for (const name of KEY_VARIABLES) delete env[name];
 
     return new Promise((resolve, reject) => {
