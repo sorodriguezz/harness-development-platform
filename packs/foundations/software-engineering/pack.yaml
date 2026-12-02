@@ -1,0 +1,16 @@
+apiVersion: hdp.io/v1
+kind: EngineeringPack
+metadata:
+  id: foundations/software-engineering
+  version: 1.0.0
+  description: Language-independent engineering discipline. Principles applied for their purpose, not as dogma.
+compatibility:
+  architectureVersion: "^9.0.0"
+  extensionApi: "^1.0.0"
+provides: [discipline.engineering]
+requires: [core.skills]
+contributes:
+  skills: ./skills
+context:
+  discoveryMaxTokens: 320
+  activeSkillsMaxTokens: 2500

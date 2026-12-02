@@ -126,3 +126,8 @@ export function normalizeUsage(parts: {
   }
   return usage;
 }
+
+/** Rough token count for sizing text when no tokenizer applies. Conservative on purpose. */
+export function approximateTokens(text: string, charsPerToken = 3): number {
+  return Math.ceil(text.length / charsPerToken);
+}

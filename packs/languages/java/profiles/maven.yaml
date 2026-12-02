@@ -1,0 +1,35 @@
+# Checks of a Maven project. The wrapper is preferred: it pins the Maven version.
+# Commands run in batch mode. Review them before approving: plugins vary between projects.
+apiVersion: hdp.io/v1
+kind: QualityProfileTemplate
+id: maven
+when: { files: [pom.xml] }
+variables:
+  mvn:
+    - { when: { files: [mvnw] }, value: ./mvnw }
+    - { value: mvn }
+checks:
+  - id: compile
+    gate: G1
+    command: "{{mvn}} -q -B -DskipTests test-compile"
+    provides: [typecheck]
+  - id: test
+    gate: G1
+    command: "{{mvn}} -q -B test"
+    provides: [unit]
+  - id: checkstyle
+    gate: G1
+    command: "{{mvn}} -q -B checkstyle:check"
+    provides: [lint]
+    when: { text: { file: pom.xml, pattern: "maven-checkstyle-plugin" } }
+  - id: spotbugs
+    gate: G2
+    command: "{{mvn}} -q -B spotbugs:check"
+    provides: [static-analysis]
+    when: { text: { file: pom.xml, pattern: "spotbugs-maven-plugin" } }
+  # ArchUnit rules run as tests. By convention their classes end in ArchitectureTest.
+  - id: architecture
+    gate: G2
+    command: "{{mvn}} -q -B test -Dtest='*ArchitectureTest' -Dsurefire.failIfNoSpecifiedTests=true"
+    provides: [architecture]
+    when: { text: { file: pom.xml, pattern: "<artifactId>archunit" } }

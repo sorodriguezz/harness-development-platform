@@ -35,6 +35,21 @@ const AGENT_FORBIDDEN: Action[] = [
   'budget.expand',
   'evidence.write',
   'approval.decide',
+  'specification.approve',
+  'quality.approve',
+  'connection.approve',
+  'snippet.approve',
+  'integration.approve',
+  'extension.manage',
+  'dependency.except',
+  'batch.manage',
+  'learning.use',
+  'skill.promote',
+  'memory.promote',
+  'meta.use',
+  'harness.promote',
+  'repository.merge',
+  'repository.deploy',
 ];
 
 /** Non-configurable kernel layer. Extensions, repositories and tasks cannot weaken it. */

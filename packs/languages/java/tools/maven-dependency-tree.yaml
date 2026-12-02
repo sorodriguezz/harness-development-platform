@@ -1,0 +1,24 @@
+# Offered by the Java pack. Connect it with `hdp connect`; installing the pack does not.
+apiVersion: hdp.io/v1
+kind: Tool
+metadata:
+  id: maven.dependency-tree
+description: Resolved dependency tree of a Maven project, including transitive versions.
+category: analysis
+provider:
+  type: cli
+  executable: mvn
+  arguments: [-B, -q, dependency:tree, -DoutputType=text, "-DoutputFile={{input.outputFile}}"]
+inputSchema:
+  type: object
+  additionalProperties: false
+  required: [outputFile]
+  properties:
+    outputFile: { type: string, pattern: "^[A-Za-z0-9._-]+$", maxLength: 80 }
+execution:
+  shell: false
+  timeoutMs: 120000
+  maxOutputBytes: 262144
+permissions:
+  requested: [process.jvm-build]
+sideEffects: workspace

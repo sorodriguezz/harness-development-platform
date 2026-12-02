@@ -1,0 +1,9 @@
+id: java-concurrency
+version: 1.0.0
+namespace: language
+activation:
+  categories: [bugfix, feature-development, performance, security]
+  minimumTier: 2
+context:
+  discoveryMaxTokens: 90
+  activationMaxTokens: 700

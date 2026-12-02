@@ -1,0 +1,17 @@
+apiVersion: hdp.io/v1
+kind: EngineeringPack
+metadata:
+  id: languages/python
+  version: 1.0.0
+  description: Python sources. Symbols only; it proposes no checks and reads no dependency manifest yet.
+compatibility:
+  architectureVersion: "^9.0.0"
+  extensionApi: "^1.0.0"
+provides: [language.python]
+requires: [core.context]
+contributes:
+  analyzers: ./analyzers
+  evaluations: ./evaluations
+activation:
+  anyOf:
+    - language: python

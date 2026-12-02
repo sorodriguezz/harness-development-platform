@@ -1,0 +1,9 @@
+id: solid-design
+version: 1.0.0
+namespace: global
+activation:
+  categories: [feature-development, refactoring, architecture, code-review]
+  minimumTier: 3
+context:
+  discoveryMaxTokens: 80
+  activationMaxTokens: 800

@@ -1,0 +1,9 @@
+id: testing
+version: 1.0.0
+namespace: global
+activation:
+  categories: [bugfix, feature-development, refactoring, testing, code-generation, security]
+  minimumTier: 2
+context:
+  discoveryMaxTokens: 80
+  activationMaxTokens: 800

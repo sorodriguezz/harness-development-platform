@@ -1,0 +1,9 @@
+id: java-testing
+version: 1.0.0
+namespace: language
+activation:
+  categories: [bugfix, feature-development, testing]
+  minimumTier: 2
+context:
+  discoveryMaxTokens: 90
+  activationMaxTokens: 700

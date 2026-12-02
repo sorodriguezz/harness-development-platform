@@ -1,0 +1,20 @@
+# Example plugin for the extension API: a TypeScript outline that also reports functions
+# assigned to constants. It replaces the declarative analyzer of the TypeScript pack for
+# `.ts` files, and has to pass that analyzer's golden cases to be enabled.
+apiVersion: hdp.io/v1
+kind: HarnessPlugin
+metadata:
+  id: examples/ts-outline
+  version: 1.0.0
+  description: TypeScript outline that reports arrow functions assigned to constants as functions.
+compatibility:
+  extensionApi: "^1.0.0"
+runtime:
+  type: node
+  entry: main.mjs
+provides:
+  - point: repository.analyzer
+    id: ts-outline
+    mode: replace
+    replaces: typescript
+    extensions: [.ts]

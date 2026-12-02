@@ -1,0 +1,35 @@
+apiVersion: hdp.io/v1
+kind: AnalyzerCases
+analyzer: java
+cases:
+  - name: types-and-methods
+    file: src/main/java/com/example/Booking.java
+    source: |
+      package com.example;
+
+      // class InComment {}
+      public class Booking {
+        private final String label = "interface InString {}";
+
+        public boolean cancel(String id) {
+          if (id == null) {
+            return false;
+          }
+          return true;
+        }
+
+        private void audit() {
+        }
+      }
+
+      interface BookingRepository {
+      }
+
+      enum Status { OPEN, CLOSED }
+    expect:
+      - Booking class
+      - Booking.cancel method
+      - Booking.audit method
+      - BookingRepository interface
+      - Status enum
+    absent: [InComment, InString]

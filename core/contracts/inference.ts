@@ -12,6 +12,15 @@ export interface InferenceRequest {
   /** Provider id; defaults to the configured default adapter. */
   provider?: string;
   model?: string;
+  /** Reasoning effort, when the provider supports it. */
+  effort?: 'low' | 'medium' | 'high';
+  /** Additional limits this call must also fit in, e.g. the share delegated to a plan step. */
+  budgetIds?: Id[];
+  /**
+   * Directory an agentic provider works in. Only an isolated copy of a candidate, never a
+   * user's working tree.
+   */
+  workingDirectory?: string;
   repositoryId?: Id;
   /** Logical key so a retried request never reserves or settles twice. */
   idempotencyKey?: string;
@@ -23,6 +32,8 @@ export interface ProviderRequest {
   prompt: string;
   maxOutputTokens: number;
   model?: string;
+  effort?: 'low' | 'medium' | 'high';
+  workingDirectory?: string;
   timeoutMs: number;
 }
 

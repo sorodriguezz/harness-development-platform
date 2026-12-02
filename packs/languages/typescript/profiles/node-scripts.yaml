@@ -1,0 +1,32 @@
+# Checks a Node project declares as package scripts, run with the package manager it uses.
+apiVersion: hdp.io/v1
+kind: QualityProfileTemplate
+id: node-scripts
+when: { files: [package.json] }
+variables:
+  runner:
+    - { when: { files: [pnpm-lock.yaml] }, value: pnpm }
+    - { when: { files: [yarn.lock] }, value: yarn }
+    - { value: npm run }
+link: [node_modules]
+checks:
+  - id: typecheck
+    gate: G1
+    command: "{{runner}} typecheck"
+    provides: [typecheck]
+    when: { json: { file: package.json, key: scripts.typecheck } }
+  - id: lint
+    gate: G1
+    command: "{{runner}} lint"
+    provides: [lint]
+    when: { json: { file: package.json, key: scripts.lint } }
+  - id: test
+    gate: G1
+    command: "{{runner}} test"
+    provides: [unit]
+    when: { json: { file: package.json, key: scripts.test } }
+  - id: architecture
+    gate: G2
+    command: "{{runner}} architecture"
+    provides: [architecture]
+    when: { json: { file: package.json, key: scripts.architecture } }

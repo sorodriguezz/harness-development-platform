@@ -57,18 +57,28 @@ export interface ClaudeCodeOptions {
    */
   effort?: 'low' | 'medium' | 'high';
   env?: NodeJS.ProcessEnv;
+  /**
+   * Agentic mode: the CLI may read and edit files in the working directory of the request.
+   * That directory must be an isolated copy of a candidate. No shell or network tools.
+   */
+  agentic?: boolean;
 }
+
+const AGENTIC_TOOLS = 'Read,Edit,Write,Glob,Grep';
 
 const DEFAULT_SYSTEM = 'You are a precise software engineering assistant. Answer concisely.';
 
 export class ClaudeCodeAdapter implements ModelProvider {
-  readonly id = 'claude-code';
+  readonly id: string;
+  readonly #agentic: boolean;
   readonly #command: string[];
   readonly #defaultModel: string;
   readonly #effort: string;
   readonly #env: NodeJS.ProcessEnv;
 
   constructor(options: ClaudeCodeOptions = {}) {
+    this.#agentic = options.agentic ?? false;
+    this.id = this.#agentic ? 'claude-code-agent' : 'claude-code';
     this.#command = options.command ?? ['claude'];
     this.#defaultModel = options.defaultModel ?? 'haiku';
     this.#effort = options.effort ?? 'low';
@@ -95,6 +105,11 @@ export class ClaudeCodeAdapter implements ModelProvider {
         'cancellation: the process is killed; tokens already consumed are not reported.',
         'tokenCounting: no provider tokenizer without an API key; input is estimated before the call.',
         'Authenticates with the Claude subscription login. API key variables are not forwarded.',
+        ...(this.#agentic
+          ? [
+              'Agentic mode: the CLI runs its own tool loop (Read, Edit, Write, Glob, Grep) inside the working directory. HDP does not intercept those tool calls; it inspects the resulting changes and reverts what is out of scope.',
+            ]
+          : []),
       ],
     };
   }
@@ -109,7 +124,8 @@ export class ClaudeCodeAdapter implements ModelProvider {
       '--system-prompt',
       request.system ?? DEFAULT_SYSTEM,
       '--tools',
-      '',
+      this.#agentic ? AGENTIC_TOOLS : '',
+      ...(this.#agentic ? ['--permission-mode', 'acceptEdits'] : []),
       '--strict-mcp-config',
       '--safe-mode',
       '--disable-slash-commands',
@@ -119,11 +135,20 @@ export class ClaudeCodeAdapter implements ModelProvider {
       '--model',
       model,
       '--effort',
-      this.#effort,
+      request.effort ?? this.#effort,
     ];
+    const started = performance.now();
+    if (this.#agentic) {
+      if (!request.workingDirectory) {
+        throw new ProviderError('api-error', 'agentic mode needs an isolated working directory', {
+          usageKnownZero: true,
+        });
+      }
+      const stdout = await this.#run(args, request.workingDirectory, request, signal);
+      return toResponse(parseResult(stdout), model, performance.now() - started);
+    }
     // An empty directory: the CLI finds no project instructions, files or settings to load.
     const cwd = await mkdtemp(join(tmpdir(), 'hdp-claude-code-'));
-    const started = performance.now();
     try {
       const stdout = await this.#run(args, cwd, request, signal);
       return toResponse(parseResult(stdout), model, performance.now() - started);

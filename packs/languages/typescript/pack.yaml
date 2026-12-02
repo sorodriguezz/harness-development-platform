@@ -1,0 +1,24 @@
+apiVersion: hdp.io/v1
+kind: EngineeringPack
+metadata:
+  id: languages/typescript
+  version: 1.0.0
+  description: TypeScript and JavaScript projects on Node. Symbols, quality checks from package scripts, and guidance on types and async code.
+compatibility:
+  architectureVersion: "^9.0.0"
+  extensionApi: "^1.0.0"
+provides: [language.typescript, language.javascript, build.node]
+requires: [core.verification, core.context, core.skills, ecosystem.npm]
+contributes:
+  analyzers: ./analyzers
+  profiles: ./profiles
+  skills: ./skills
+  knowledge: ./knowledge/source.yaml
+  evaluations: ./evaluations
+activation:
+  anyOf:
+    - files: [package.json, tsconfig.json]
+    - language: typescript
+context:
+  discoveryMaxTokens: 200
+  activeSkillsMaxTokens: 1600

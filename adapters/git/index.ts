@@ -1,1 +1,1 @@
-export { GitRepositoryProvider, normalizeRemote, stripCredentials } from './git.ts';
+export { digestFiles, GitRepositoryProvider, normalizeRemote, stripCredentials } from './git.ts';

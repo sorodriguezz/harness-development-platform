@@ -1,0 +1,16 @@
+# Declarations of Python sources, found by indentation. A leading underscore means private.
+apiVersion: hdp.io/v1
+kind: LanguageAnalyzer
+id: python
+extensions: [.py]
+blocks: indentation
+mask: false
+declarations:
+  - kind: class
+    pattern: '^\s*(?:async\s+)?class\s+(?<name>[A-Za-z_]\w*)'
+    exported: { unlessName: "^_" }
+    container: true
+  - kind: function
+    pattern: '^\s*(?:async\s+)?def\s+(?<name>[A-Za-z_]\w*)'
+    exported: { unlessName: "^_" }
+    qualify: true

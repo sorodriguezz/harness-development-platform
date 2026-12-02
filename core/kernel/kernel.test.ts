@@ -102,12 +102,27 @@ describe('Kernel authorization (works with no agent and no model)', () => {
       (error: unknown) => error instanceof HdpError && error.code === 'authorization-denied',
     );
     assert.equal(kernel.listGrants().length, 0);
-    for (const action of ['budget.expand', 'policy.modify', 'evidence.write', 'approval.decide'] as const) {
+    for (const action of [
+      'budget.expand',
+      'policy.modify',
+      'evidence.write',
+      'approval.decide',
+      'specification.approve',
+      'quality.approve',
+      'extension.manage',
+      'dependency.except',
+      'batch.manage',
+      'learning.use',
+      'skill.promote',
+      'memory.promote',
+      'meta.use',
+      'harness.promote',
+    ] as const) {
       const decision = kernel.authorize(request({ principal: agent, action, resource: 'budget:BUD-0001' }));
       assert.equal(decision.allowed, false);
       assert.match(decision.decidedBy, /^kernel:/);
     }
-    assert.ok(journal.query({ types: ['authorization.denied'] }).length >= 5);
+    assert.ok(journal.query({ types: ['authorization.denied'] }).length >= 15);
   });
 
   it('require() throws a typed error on denial', () => {

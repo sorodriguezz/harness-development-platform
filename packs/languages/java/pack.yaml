@@ -1,0 +1,27 @@
+apiVersion: hdp.io/v1
+kind: EngineeringPack
+metadata:
+  id: languages/java
+  version: 1.0.0
+  description: Java projects built with Maven or Gradle. Symbols, build and test checks, architecture rules as tests, and guidance on the JVM, concurrency and transactions.
+compatibility:
+  architectureVersion: "^9.0.0"
+  extensionApi: "^1.0.0"
+provides: [language.java, build.jvm]
+requires: [core.verification, core.context, core.skills, core.tool-gateway, ecosystem.maven]
+contributes:
+  analyzers: ./analyzers
+  profiles: ./profiles
+  skills: ./skills
+  knowledge: ./knowledge/source.yaml
+  tools: ./tools
+  evaluations: ./evaluations
+activation:
+  anyOf:
+    - files: [pom.xml, build.gradle, build.gradle.kts]
+    - language: java
+permissions:
+  requested: [process.jvm-build]
+context:
+  discoveryMaxTokens: 200
+  activeSkillsMaxTokens: 1600

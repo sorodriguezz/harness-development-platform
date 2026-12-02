@@ -1,7 +1,7 @@
 // Architecture fitness test (spec §3.2, §20.1). It enforces the dependency direction of the
 // modular monolith so the kernel stays free of adapters and providers stay behind the gateway.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,12 @@ const AREAS = [
   'core',
   'systems',
   'economics',
+  'engineering',
+  'execution',
+  'learning',
+  'meta-harness',
+  'technology',
+  'context',
   'adapters',
   'platform',
   'benchmarks',
@@ -24,10 +30,28 @@ const ALLOWED: Record<Area, Area[]> = {
   core: ['core'],
   systems: ['systems', 'core'],
   economics: ['economics', 'core'],
+  engineering: ['engineering', 'core'],
+  execution: ['execution', 'core'],
+  learning: ['learning', 'core'],
+  'meta-harness': ['meta-harness', 'core'],
+  technology: ['technology', 'core'],
+  context: ['context', 'core'],
   adapters: ['adapters', 'core'],
-  platform: ['platform', 'core', 'systems', 'economics', 'adapters'],
-  benchmarks: ['benchmarks', 'core', 'economics', 'platform'],
-  apps: ['apps', 'core', 'systems', 'economics', 'platform', 'benchmarks'],
+  platform: [
+    'platform',
+    'core',
+    'systems',
+    'economics',
+    'engineering',
+    'execution',
+    'learning',
+    'meta-harness',
+    'technology',
+    'context',
+    'adapters',
+  ],
+  benchmarks: ['benchmarks', 'core', 'economics', 'meta-harness', 'platform'],
+  apps: ['apps', 'core', 'systems', 'economics', 'engineering', 'platform', 'benchmarks'],
   tests: [...AREAS],
 };
 
@@ -67,10 +91,17 @@ const production = files.filter(
 const imports = production.flatMap(importsOf);
 const area = (path: string) => path.split('/')[0] as Area;
 
-/** Module of a path: `core/contracts`, `economics/budget`, `adapters/agents/claude-code`... */
+/**
+ * Module of a file: the closest directory, from the file upward, that has an index.ts.
+ * That index is the module's public surface.
+ */
 function moduleOf(path: string): string {
   const parts = path.split('/');
-  return parts.slice(0, parts[0] === 'adapters' && parts[1] !== 'git' ? 3 : 2).join('/');
+  for (let depth = parts.length - 1; depth >= 1; depth -= 1) {
+    const dir = parts.slice(0, depth).join('/');
+    if (existsSync(join(ROOT, dir, 'index.ts'))) return dir;
+  }
+  return parts.slice(0, 2).join('/');
 }
 
 describe('architecture boundaries', () => {
@@ -134,6 +165,72 @@ describe('architecture boundaries', () => {
     assert.deepEqual(
       [...harness.matchAll(/(\w+)\.invoke\(/g)].map((match) => match[1]),
       ['gateway'],
+    );
+  });
+
+  it('the kernel and the foundation name no language or ecosystem (spec §12.4)', () => {
+    // What a language or a build tool is called belongs to packs and adapters. Comments may
+    // give examples; code may not decide anything by one of these names.
+    const NAMES =
+      /\b(java|kotlin|maven|gradle|typescript|javascript|python|npm|pnpm|yarn)\b|pom\.xml|package\.json|tsconfig/i;
+    const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    const offenders = production
+      .filter((file) =>
+        ['core', 'context', 'engineering', 'learning', 'economics'].includes(area(relative(ROOT, file))),
+      )
+      .filter((file) => NAMES.test(code(readFileSync(file, 'utf8'))))
+      .map((file) => relative(ROOT, file));
+    assert.deepEqual(offenders, []);
+  });
+
+  it('packs are data: they bring no code into the platform', () => {
+    const all = (dir: string): string[] =>
+      readdirSync(dir).flatMap((entry) => {
+        const path = join(dir, entry);
+        return statSync(path).isDirectory() ? all(path) : [path];
+      });
+    const packFiles = all(join(ROOT, 'packs'));
+    assert.ok(packFiles.length > 20, `only ${packFiles.length} pack files found`);
+    assert.deepEqual(
+      packFiles.filter((file) => !/\.(ya?ml|md)$/.test(file)).map((file) => relative(ROOT, file)),
+      [],
+    );
+  });
+
+  it('the extension modules reach nothing protected: no state, budget, sandbox or adapter', () => {
+    // What a pack, the plugin protocol and the conformance suite may build on. The plugin
+    // store is the one place that persists, and it only sees its own table through core/state.
+    const MAY_USE: Record<string, string[]> = {
+      'platform/plugin-sdk': ['platform/plugin-sdk', 'core/contracts'],
+      'platform/packs': [
+        'platform/packs',
+        'platform/configuration',
+        'core/contracts',
+        'context',
+        'engineering/verification',
+        'technology',
+      ],
+      'platform/plugins': [
+        'platform/plugins',
+        'platform/plugin-sdk',
+        'platform/packs',
+        'core/contracts',
+        'core/state',
+        'context',
+        'technology',
+      ],
+    };
+    const violations = imports.filter((entry) => {
+      const allowed = MAY_USE[moduleOf(entry.from)];
+      return allowed !== undefined && !allowed.includes(moduleOf(entry.to));
+    });
+    assert.deepEqual(
+      violations.map((entry) => `${entry.from} -> ${entry.to}`),
+      [],
+    );
+    assert.equal(
+      imports.some((entry) => moduleOf(entry.from) === 'platform/plugin-sdk'),
+      true,
     );
   });
 

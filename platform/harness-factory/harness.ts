@@ -2,11 +2,15 @@
 // Rules live here and below, never in a command handler.
 import { existsSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
+import type { RepositoryIndex, WorkingSetManager } from '../../context/index.ts';
 import {
+  type ArtifactStore,
   type BudgetState,
+  type ChangeHost,
   type ClassificationInput,
   type Clock,
   type ComplexityTier,
+  type DocumentationSource,
   digestOfValue,
   type EngineeringTaskAssessment,
   type EventEnvelope,
@@ -20,6 +24,7 @@ import {
   type RepositoryScope,
   type ResolvedWorkspace,
   type Risk,
+  type Sandbox,
   type TaskCategory,
   type TaskContract,
 } from '../../core/contracts/index.ts';
@@ -50,19 +55,55 @@ import {
   type TierBudgets,
 } from '../../economics/classification/index.ts';
 import type { InferenceGateway } from '../../economics/inference-gateway/index.ts';
+import type { SpecificationStore, TaskSpecification } from '../../engineering/specifications/index.ts';
+import type {
+  EvidenceStore,
+  QualityProfileStore,
+  VerificationEngine,
+} from '../../engineering/verification/index.ts';
+import type { RunStore } from '../../execution/runtime/index.ts';
+import type { KnowledgeFactStore } from '../../learning/knowledge-graph/index.ts';
+import type { MemoryStore } from '../../learning/memory/index.ts';
+import type { SkillRegistry, SkillVersionStore } from '../../learning/skills/index.ts';
+import type { ExperimentStore } from '../../meta-harness/experiments/index.ts';
+import type { IncidentStore } from '../../meta-harness/feedback/index.ts';
+import type { HarnessVersionStore } from '../../meta-harness/promotion/index.ts';
+import type { BatchStore } from '../../systems/batch-changes/index.ts';
+import type { ChangeSetStore } from '../../systems/change-sets/index.ts';
+import type { ContractRegistry } from '../../systems/contract-registry/index.ts';
+import type { Blackboard } from '../../systems/coordination/index.ts';
 import type { RepositoryRegistry } from '../../systems/repository-registry/index.ts';
 import type { SnapshotManager, SnapshotResult } from '../../systems/snapshots/index.ts';
+import type { SystemGraph } from '../../systems/system-graph/index.ts';
 import {
   addRepositoryToManifest,
   repositoryPath,
   resolveWorkspace,
   sanitizeId,
 } from '../../systems/workspace/index.ts';
+import type { AdmissionController, ExceptionStore, SourceGateway } from '../../technology/index.ts';
 import { type LoadedHarnessConfig, tierLimits } from '../configuration/index.ts';
+import { AssuranceUseCases } from './assurance.ts';
+import type { Extensions } from './composition.ts';
+import { ContextUseCases } from './context.ts';
+import { CoordinationUseCases } from './coordination.ts';
+import { ExtensionsUseCases } from './extensions.ts';
+import { FeedbackUseCases } from './feedback.ts';
+import { LearningUseCases } from './learning.ts';
+import { LifecycleUseCases } from './lifecycle.ts';
+import { MaintenanceUseCases } from './maintenance.ts';
+import { MetaUseCases } from './meta.ts';
+import { RunsUseCases } from './runs.ts';
+import { SkillRouter } from './skill-router.ts';
+import { SystemsUseCases } from './systems.ts';
+import { TechnologyUseCases } from './technology.ts';
+import { ToolsUseCases } from './tools.ts';
 
 export interface HarnessParts {
   workspace: ResolvedWorkspace;
   stateDir: string;
+  /** Environment of the process: where secret references are resolved from. */
+  env: NodeJS.ProcessEnv;
   loadedConfig: LoadedHarnessConfig;
   db: Database;
   clock: Clock;
@@ -76,10 +117,46 @@ export interface HarnessParts {
   repositoryProvider: RepositoryProvider;
   user: Id;
   recoveredReservations: Id[];
+  graph: SystemGraph;
+  contracts: ContractRegistry;
+  runs: RunStore;
+  index: RepositoryIndex;
+  workingSets: WorkingSetManager;
+  artifacts: ArtifactStore;
+  technology: SourceGateway;
+  admission: AdmissionController;
+  exceptions: ExceptionStore;
+  batches: BatchStore;
+  documentationSource?: DocumentationSource;
+  specifications: SpecificationStore;
+  profiles: QualityProfileStore;
+  evidence: EvidenceStore;
+  engine: VerificationEngine;
+  skills: SkillRegistry;
+  /** Every version of a skill that was a candidate, was promoted or was replaced. */
+  skillVersions: SkillVersionStore;
+  memory: MemoryStore;
+  knowledgeFacts: KnowledgeFactStore;
+  experiments: ExperimentStore;
+  harnessVersions: HarnessVersionStore;
+  incidents: IncidentStore;
+  /** This harness runs a configuration that is being measured, not the installed one. */
+  arm: boolean;
+  /** Opens the same workspace under another content of harness.yaml, to measure it. */
+  openArm: (systemConfig: Record<string, unknown>) => Promise<Harness>;
+  /** Opens the workspace again as its files are now: after harness.yaml was rewritten. */
+  reopen: () => Promise<Harness>;
+  sandbox: Sandbox;
+  changeSets: ChangeSetStore;
+  blackboard: Blackboard;
+  changeHost: ChangeHost;
+  /** Packs, policies and plugins in force, and the registry of what they provide. */
+  extensions: Extensions;
 }
 
 export interface CreateTaskInput {
-  objective: string;
+  /** Required unless a specification supplies it. */
+  objective?: string;
   read?: Id[];
   write?: Id[];
   verify?: Id[];
@@ -91,6 +168,18 @@ export interface CreateTaskInput {
   risk?: Risk;
   /** Explicit authorized limit for the whole task. Overrides the tier's initial allocation. */
   maxTokens?: number;
+  /** Requirements, invariants, acceptance criteria and protected paths of the task. */
+  specification?: TaskSpecification;
+  /**
+   * Commit each repository is measured against, instead of where it is now. A replay starts
+   * from the exact commits of the run it repeats.
+   */
+  baselines?: Record<Id, string>;
+  /**
+   * Marks a task of the learning pipeline: it is charged to the learning budget as well, and
+   * runs with exactly the given versions of skills in place of the installed ones.
+   */
+  learning?: { purpose: 'optimize' | 'replay' | 'experiment'; skillVersionIds?: Id[] };
 }
 
 export interface InferInput {
@@ -104,14 +193,55 @@ export interface InferInput {
   repositoryId?: Id;
   agentId?: Id;
   idempotencyKey?: string;
+  /** Prepend the compiled context of the task (rules, contract, skills, code, working set). */
+  context?: boolean;
+  budgetIds?: Id[];
+  workingDirectory?: string;
 }
 
-export type RepositoryAccess = 'none' | 'read' | 'write';
+/** `write` includes `read`. `index` and `materialize` are separate permissions. */
+export type RepositoryAccess = 'none' | 'read' | 'write' | 'index' | 'materialize' | 'publish';
+
+const ACCESS_ACTIONS = {
+  none: [],
+  read: ['repository.read'],
+  write: ['repository.read', 'repository.write'],
+  index: ['repository.index'],
+  materialize: ['repository.materialize'],
+  /** Create a branch and a review request. Never a merge or a deployment. */
+  publish: ['repository.branch.create', 'repository.pr.create'],
+} as const;
 
 export class Harness {
   readonly #parts: HarnessParts;
   readonly #classifier: RuleBasedClassifier;
   readonly #tiers: TierBudgets;
+  /** Specifications, quality profiles, verification, evidence and skills. */
+  readonly assurance: AssuranceUseCases;
+  /** System graph, contracts, impact analysis, lock, materialization and snapshot restore. */
+  readonly systems: SystemsUseCases;
+  /** Inventory, version selection, dependency admission, security scan and documentation. */
+  readonly technology: TechnologyUseCases;
+  /** Context assembly, working set, artifact rehydration and repository maps. */
+  readonly context: ContextUseCases;
+  /** Runs: the engineering loop, its recovery, approval and delivery. */
+  readonly runs: RunsUseCases;
+  /** Tools outside the model: connections, discovery, calls, Code Mode, knowledge. */
+  readonly tools: ToolsUseCases;
+  /** Dependency DAG, blackboard, system change sets and their verification and delivery. */
+  readonly coordination: CoordinationUseCases;
+  /** Packs, plugins, policies, layered configuration, lockfile and harness factory. */
+  readonly extensions: ExtensionsUseCases;
+  /** System SBOM, shared dependency graph, lifecycle, exceptions, update proposals and batches. */
+  readonly lifecycle: LifecycleUseCases;
+  /** Experiences, datasets, candidates of skills and their evaluation, memory, knowledge graph. */
+  readonly learning: LearningUseCases;
+  /** Experiments on the harness itself, promotion and rollback of its configuration, diagnosis. */
+  readonly meta: MetaUseCases;
+  /** Incidents from production: imported, reproduced in a copy, turned into a contract. */
+  readonly feedback: FeedbackUseCases;
+  /** What has gone stale, what may be cleaned, backups of the state and the audit of the installation. */
+  readonly maintenance: MaintenanceUseCases;
 
   constructor(parts: HarnessParts) {
     this.#parts = parts;
@@ -127,6 +257,59 @@ export class Harness {
       6: { initialTokens: 0 },
     };
     this.#classifier = new RuleBasedClassifier(this.#tiers);
+    this.extensions = new ExtensionsUseCases(parts, () => this.#principal);
+    const router = new SkillRouter(parts, this.extensions);
+    this.assurance = new AssuranceUseCases(parts, () => this.#principal, this.extensions, router);
+    this.technology = new TechnologyUseCases(parts, () => this.#principal);
+    this.context = new ContextUseCases(parts, () => this.#principal, router);
+    this.coordination = new CoordinationUseCases(parts, () => this.#principal, this.assurance);
+    this.runs = new RunsUseCases(
+      parts,
+      () => this.#principal,
+      this.assurance,
+      this.context,
+      (input, signal) => this.infer(input, signal),
+      (taskId) => this.coordination.planFor(taskId),
+      // An arm of an experiment runs a configuration that, by design, is not the locked one.
+      () => {
+        if (!parts.arm) this.extensions.assertLocked();
+      },
+    );
+    this.tools = new ToolsUseCases(parts, () => this.#principal);
+    this.lifecycle = new LifecycleUseCases(
+      parts,
+      () => this.#principal,
+      this.assurance,
+      (input) => this.createTask(input),
+    );
+    this.learning = new LearningUseCases(parts, () => this.#principal, {
+      router,
+      assurance: this.assurance,
+      extensions: this.extensions,
+      runs: this.runs,
+      createTask: (input) => this.createTask(input),
+      infer: (input, signal) => this.infer(input, signal),
+      knowledgeDigest: (sourceId) => this.tools.knowledgeDigest(sourceId),
+    });
+    this.meta = new MetaUseCases(parts, () => this.#principal, {
+      assurance: this.assurance,
+      extensions: this.extensions,
+      runs: this.runs,
+      learning: this.learning,
+      createTask: (input) => this.createTask(input),
+    });
+    this.feedback = new FeedbackUseCases(parts, () => this.#principal, {
+      createTask: (input) => this.createTask(input),
+    });
+    this.maintenance = new MaintenanceUseCases(parts, () => this.#principal, {
+      extensions: this.extensions,
+      meta: this.meta,
+    });
+    this.systems = new SystemsUseCases(
+      parts,
+      () => this.#principal,
+      () => this.harnessLockHash(),
+    );
   }
 
   get workspace(): ResolvedWorkspace {
@@ -158,6 +341,7 @@ export class Harness {
   }
 
   close(): void {
+    this.tools.close();
     this.#parts.db.close();
   }
 
@@ -199,7 +383,7 @@ export class Harness {
   async addRepository(input: {
     path: string;
     id?: Id;
-    access?: RepositoryAccess;
+    access?: RepositoryAccess | RepositoryAccess[];
   }): Promise<RepositoryRecord> {
     const { workspace, registry, repositoryProvider } = this.#parts;
     if (workspace.mode !== 'manifest' || !workspace.manifestPath) {
@@ -224,14 +408,12 @@ export class Harness {
     return registry.get(refreshed.id, id);
   }
 
-  grantRepositoryAccess(repositoryId: Id, access: RepositoryAccess): void {
+  grantRepositoryAccess(repositoryId: Id, access: RepositoryAccess | RepositoryAccess[]): void {
     const { kernel, registry, workspace } = this.#parts;
     registry.get(workspace.id, repositoryId);
-    if (access === 'none') return;
-    const actions =
-      access === 'write'
-        ? (['repository.read', 'repository.write'] as const)
-        : (['repository.read'] as const);
+    const actions = new Set(
+      (Array.isArray(access) ? access : [access]).flatMap((item) => ACCESS_ACTIONS[item]),
+    );
     for (const action of actions) {
       kernel.grant({
         grantedBy: this.#principal,
@@ -255,7 +437,9 @@ export class Harness {
   }
 
   /** Freezes the repositories the user may read, or an explicit subset of them. */
-  async createSnapshot(input: { repositoryIds?: Id[]; taskId?: Id } = {}): Promise<SnapshotResult> {
+  async createSnapshot(
+    input: { repositoryIds?: Id[]; taskId?: Id; kind?: 'baseline' | 'candidate' } = {},
+  ): Promise<SnapshotResult> {
     const { workspace, registry, kernel, snapshots, tasks } = this.#parts;
     kernel.require({
       principal: this.#principal,
@@ -294,19 +478,31 @@ export class Harness {
       repositories: readable,
       writable: scope?.write ?? [],
       harnessLockHash: this.harnessLockHash(),
+      graphHash: this.#parts.graph.hash(workspace.id),
+      // Contracts provided by the frozen repositories, as last recorded by discovery.
+      contractDigests: Object.fromEntries(
+        this.#parts.contracts
+          .list(workspace.id)
+          .filter((contract) =>
+            readable.some((repository) => repository.id === contract.provider.repositoryId),
+          )
+          .map((contract) => [contract.id, contract.contentHash]),
+      ),
       principalId: this.user,
       ...(input.taskId ? { taskId: input.taskId } : {}),
+      ...(input.kind ? { kind: input.kind } : {}),
     });
     return { snapshot: result.snapshot, skipped: [...denied, ...result.skipped] };
   }
 
   /** Digest of the resolved configuration and manifest a run would execute under. */
   harnessLockHash(): string {
-    const { loadedConfig, workspace } = this.#parts;
+    const { loadedConfig, workspace, extensions } = this.#parts;
     return digestOfValue({
       config: loadedConfig.config,
       manifest: workspace.manifest,
       policy: KERNEL_LAYER.version,
+      extensions: extensions.identity(),
     });
   }
 
@@ -314,7 +510,7 @@ export class Harness {
 
   /** Pure rule-based classification: no inference, nothing persisted. */
   classify(input: CreateTaskInput): EngineeringTaskAssessment {
-    return this.#classifier.classify(this.#classificationInput(input));
+    return this.#classifier.classify(this.#classificationInput(withSpecification(input)));
   }
 
   async createTask(
@@ -322,7 +518,8 @@ export class Harness {
   ): Promise<{ task: TaskRecord; budget: BudgetState; notes: string[] }> {
     const { workspace, db, clock, journal, kernel, ledger, registry, tasks, loadedConfig } = this.#parts;
     const { config } = loadedConfig;
-    const classification = this.#classificationInput(input);
+    const resolved = withSpecification(input);
+    const classification = this.#classificationInput(resolved);
     const { scope } = classification;
     const notes: string[] = [];
 
@@ -366,10 +563,13 @@ export class Harness {
       assessment.tier !== 0 &&
       assessment.confidence < config.tasks.classification.confidenceThreshold;
 
-    if (input.maxTokens !== undefined && (!Number.isInteger(input.maxTokens) || input.maxTokens < 0)) {
+    if (
+      resolved.maxTokens !== undefined &&
+      (!Number.isInteger(resolved.maxTokens) || resolved.maxTokens < 0)
+    ) {
       throw new HdpError('usage', '--max-tokens must be a non-negative integer');
     }
-    if (assessment.tier === 6 && input.maxTokens === undefined) {
+    if (assessment.tier === 6 && resolved.maxTokens === undefined) {
       throw new HdpError(
         'usage',
         'a T6 initiative needs an explicitly approved global budget (--max-tokens)',
@@ -386,7 +586,7 @@ export class Harness {
             ceilingTokens: config.tasks.classification.provisionalTokens,
             maxModelCalls: 1,
           }
-        : this.#limitsFor(assessment.tier, input.maxTokens, notes);
+        : this.#limitsFor(assessment.tier, resolved.maxTokens, notes);
       const budget = ledger.createBudget({
         workspaceId: workspace.id,
         scopeKind: 'task',
@@ -400,7 +600,7 @@ export class Harness {
         id: taskId,
         workspaceId: workspace.id,
         systemIds: classification.systemIds,
-        objective: input.objective,
+        objective: resolved.objective,
         category: assessment.category,
         requirements: [],
         invariants: [],
@@ -425,12 +625,22 @@ export class Harness {
         updatedAt: now,
       };
       tasks.insert(record);
+      if (resolved.learning)
+        db.prepare(
+          'INSERT INTO learning_tasks (task_id, workspace_id, purpose, skill_override_json, created_at) VALUES (?, ?, ?, ?, ?)',
+        ).run(
+          taskId,
+          workspace.id,
+          resolved.learning.purpose,
+          JSON.stringify({ versionIds: resolved.learning.skillVersionIds ?? [] }),
+          now,
+        );
       journal.append({
         type: 'task.created',
         workspaceId: workspace.id,
         principalId: this.user,
         taskId,
-        payload: { objective: input.objective, budgetId: budget.id },
+        payload: { objective: resolved.objective, budgetId: budget.id },
       });
       journal.append({
         type: 'scope.approved',
@@ -463,7 +673,7 @@ export class Harness {
 
     if (wantsModel) {
       assessment = await this.#refineWithModel(created, assessment, notes);
-      const limits = this.#limitsFor(assessment.tier, input.maxTokens, notes);
+      const limits = this.#limitsFor(assessment.tier, resolved.maxTokens, notes);
       immediate(db, () => {
         ledger.resize(
           created.budgetId,
@@ -489,6 +699,23 @@ export class Harness {
         source: assessment.classificationSource,
       },
     });
+    // Every task has an approved specification, even a minimal one: it fixes the baseline
+    // commits and the protected oracle that verification is measured against.
+    await this.assurance.approveSpecification(
+      tasks.get(created.id),
+      {
+        ...(resolved.specification ?? {
+          objective: resolved.objective,
+          requirements: [],
+          invariants: [],
+          acceptance: [],
+          protectedPaths: {},
+        }),
+        scope,
+        risk: assessment.risk,
+      },
+      resolved.baselines ? { baselines: resolved.baselines } : {},
+    );
     return { task: tasks.get(created.id), budget: ledger.getState(created.budgetId), notes };
   }
 
@@ -542,6 +769,17 @@ export class Harness {
     const { gateway, loadedConfig } = this.#parts;
     const task = this.getTask(input.taskId);
     if (task.status === 'cancelled') throw new HdpError('budget-blocked', `task ${task.id} is cancelled`);
+    if (input.context) {
+      // Tokens are counted before inferring: the bundle is sized to the budget, and the
+      // gateway then reserves for exactly what is sent.
+      const { bundle } = await this.context.assemble(input.taskId, { query: input.prompt });
+      input = {
+        ...input,
+        context: false,
+        system: [input.system, bundle.system].filter(Boolean).join('\n\n'),
+        prompt: [bundle.body, `## Request\n${input.prompt}`].filter(Boolean).join('\n\n'),
+      };
+    }
     return gateway.invoke(
       {
         taskId: input.taskId,
@@ -554,6 +792,8 @@ export class Harness {
         ...(input.model ? { model: input.model } : {}),
         ...(input.repositoryId ? { repositoryId: input.repositoryId } : {}),
         ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+        ...(input.budgetIds ? { budgetIds: input.budgetIds } : {}),
+        ...(input.workingDirectory ? { workingDirectory: input.workingDirectory } : {}),
       },
       this.#principal,
       signal,
@@ -615,7 +855,7 @@ export class Harness {
 
   // ---- Internals ------------------------------------------------------------------------
 
-  #classificationInput(input: CreateTaskInput): ClassificationInput {
+  #classificationInput(input: ResolvedTaskInput): ClassificationInput {
     const scope: RepositoryScope = {
       read: [...new Set(input.read ?? [])],
       write: [...new Set(input.write ?? [])],
@@ -699,4 +939,26 @@ export class Harness {
     this.#parts.workspace = refreshed;
     return refreshed;
   }
+}
+
+type ResolvedTaskInput = CreateTaskInput & { objective: string };
+
+/** A specification, when given, is the source of the objective, scope, risk and category. */
+function withSpecification(input: CreateTaskInput): ResolvedTaskInput {
+  const { specification } = input;
+  if (!specification) {
+    if (!input.objective) throw new HdpError('usage', 'missing the task objective');
+    return { ...input, objective: input.objective };
+  }
+  const merged: ResolvedTaskInput = {
+    ...input,
+    objective: specification.objective,
+    read: specification.scope.read,
+    write: specification.scope.write,
+    verify: specification.scope.verify,
+    allowedPaths: specification.scope.allowedPaths,
+  };
+  if (specification.risk) merged.risk = specification.risk;
+  if (specification.category) merged.category = specification.category;
+  return merged;
 }

@@ -1,0 +1,9 @@
+id: clean-code
+version: 1.0.0
+namespace: global
+activation:
+  categories: [code-generation, micro-edit, bugfix, feature-development, refactoring, code-review]
+  minimumTier: 1
+context:
+  discoveryMaxTokens: 80
+  activationMaxTokens: 800

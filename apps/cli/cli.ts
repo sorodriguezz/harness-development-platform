@@ -16,6 +16,7 @@ import {
   TASK_CATEGORIES,
   type TaskCategory,
 } from '../../core/contracts/index.ts';
+import { loadSpecification } from '../../engineering/specifications/index.ts';
 import {
   type CreateTaskInput,
   createHarness,
@@ -23,25 +24,35 @@ import {
   type RepositoryAccess,
 } from '../../platform/harness-factory/index.ts';
 import { initWorkspace } from '../../systems/workspace/index.ts';
+import { assuranceCommands } from './commands/assurance.ts';
+import { contextCommands } from './commands/context.ts';
+import { coordinationCommands } from './commands/coordination.ts';
+import { extensionCommands } from './commands/extensions.ts';
+import { learningCommands } from './commands/learning.ts';
+import { lifecycleCommands } from './commands/lifecycle.ts';
+import {
+  BENCHMARKS,
+  type BenchmarkResult,
+  benchmarkExitCode,
+  metaCommands,
+  renderBenchmark,
+  runBenchmark,
+} from './commands/meta.ts';
+import { runCommands } from './commands/runs.ts';
+import { systemsCommands } from './commands/systems.ts';
+import { technologyCommands } from './commands/technology.ts';
+import { toolCommands } from './commands/tools.ts';
 import { fields, formatNumber, table } from './render.ts';
-
-type OptionSpec = NonNullable<Parameters<typeof parseArgs>[0]>['options'];
-type Values = Record<string, string | boolean | undefined>;
-
-interface Context {
-  cwd: string;
-  args: string[];
-  values: Values;
-  harness(): Promise<Harness>;
-}
-
-interface Command {
-  usage: string;
-  summary: string;
-  options?: OptionSpec;
-  run(context: Context): Promise<unknown> | unknown;
-  render?(result: never): string;
-}
+import {
+  type Command,
+  type Context,
+  integer,
+  list,
+  type OptionSpec,
+  oneOf,
+  required,
+  type Values,
+} from './shared.ts';
 
 const TASK_OPTIONS: OptionSpec = {
   read: { type: 'string' },
@@ -54,48 +65,14 @@ const TASK_OPTIONS: OptionSpec = {
   repetitive: { type: 'boolean' },
   risk: { type: 'string' },
   'max-tokens': { type: 'string' },
+  spec: { type: 'string' },
 };
-
-function list(value: string | boolean | undefined): string[] {
-  return typeof value === 'string'
-    ? value
-        .split(',')
-        .map((item) => item.trim())
-        .filter(Boolean)
-    : [];
-}
-
-function integer(value: string | boolean | undefined, name: string): number | undefined {
-  if (value === undefined) return undefined;
-  const parsed = Number(value);
-  if (typeof value !== 'string' || !Number.isInteger(parsed) || parsed < 0) {
-    throw new HdpError('usage', `--${name} must be a non-negative integer`);
-  }
-  return parsed;
-}
-
-function oneOf<T extends string>(
-  value: string | boolean | undefined,
-  allowed: readonly T[],
-  name: string,
-): T | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== 'string' || !allowed.includes(value as T)) {
-    throw new HdpError('usage', `--${name} must be one of: ${allowed.join(', ')}`);
-  }
-  return value as T;
-}
-
-function required(value: string | undefined, what: string): string {
-  if (!value) throw new HdpError('usage', `missing ${what}`);
-  return value;
-}
 
 function taskInput(context: Context): CreateTaskInput {
   const { values } = context;
   const repo = list(values.repo);
   const input: CreateTaskInput = {
-    objective: required(context.args.join(' ').trim(), 'the task objective'),
+    ...(context.args.length ? { objective: context.args.join(' ').trim() } : {}),
     read: [...list(values.read), ...repo],
     write: [...list(values.write), ...repo],
     verify: [...list(values.verify), ...repo],
@@ -110,6 +87,8 @@ function taskInput(context: Context): CreateTaskInput {
   if (values.repetitive) input.repetitive = true;
   const maxTokens = integer(values['max-tokens'], 'max-tokens');
   if (maxTokens !== undefined) input.maxTokens = maxTokens;
+  if (typeof values.spec === 'string')
+    input.specification = loadSpecification(resolve(context.cwd, values.spec));
   return input;
 }
 
@@ -222,7 +201,7 @@ async function doctor(context: Context) {
   };
 }
 
-const COMMANDS: Record<string, Command> = {
+const CORE_COMMANDS: Record<string, Command> = {
   init: {
     usage: 'hdp init [--access none|read|write]',
     summary:
@@ -294,19 +273,24 @@ const COMMANDS: Record<string, Command> = {
   'workspace inspect': {
     usage: 'hdp workspace inspect',
     summary: 'Show the workspace, its repositories and the access granted to you.',
-    run: async (context) => (await context.harness()).inspectWorkspace(),
+    async run(context) {
+      const harness = await context.harness();
+      return { ...harness.inspectWorkspace(), lock: await harness.systems.lockStatus() };
+    },
     render: renderWorkspace as Command['render'],
   },
   'workspace snapshot': {
-    usage: 'hdp workspace snapshot [--repo a,b] [--task TASK]',
+    usage: 'hdp workspace snapshot [--repo a,b] [--task TASK] [--kind baseline|candidate]',
     summary: 'Freeze the exact commit and uncommitted content of the readable repositories.',
-    options: { repo: { type: 'string' }, task: { type: 'string' } },
+    options: { repo: { type: 'string' }, task: { type: 'string' }, kind: { type: 'string' } },
     async run(context) {
       const repositoryIds = list(context.values.repo);
       const taskId = typeof context.values.task === 'string' ? context.values.task : undefined;
+      const kind = oneOf(context.values.kind, ['baseline', 'candidate'] as const, 'kind');
       return (await context.harness()).createSnapshot({
         ...(repositoryIds.length ? { repositoryIds } : {}),
         ...(taskId ? { taskId } : {}),
+        ...(kind ? { kind } : {}),
       });
     },
     render: ((result: Awaited<ReturnType<Harness['createSnapshot']>>) =>
@@ -331,29 +315,31 @@ const COMMANDS: Record<string, Command> = {
       ].join('\n')) as Command['render'],
   },
   'repo add': {
-    usage: 'hdp repo add <path> [--id ID] [--access none|read|write]',
+    usage: 'hdp repo add <path> [--id ID] [--access none|read,write,index]',
     summary: 'Register a local repository. Read access is granted unless --access says otherwise.',
     options: { id: { type: 'string' }, access: { type: 'string' } },
     async run(context) {
-      const access = oneOf<RepositoryAccess>(context.values.access, ['none', 'read', 'write'], 'access');
+      const access = accessList(context.values.access, ['none', 'read', 'write', 'index', 'materialize']);
       return (await context.harness()).addRepository({
         path: resolve(context.cwd, required(context.args[0], 'the repository path')),
         ...(typeof context.values.id === 'string' ? { id: context.values.id } : {}),
-        ...(access ? { access } : {}),
+        ...(access.length ? { access } : {}),
       });
     },
     render: ((result: { id: string; identity: string }) =>
       `registered ${result.id} (${result.identity})`) as Command['render'],
   },
   'repo grant': {
-    usage: 'hdp repo grant <repository> --access read|write',
-    summary: 'Grant yourself read or write access to a registered repository.',
+    usage: 'hdp repo grant <repository> --access read,write,index,materialize,publish',
+    summary:
+      'Grant yourself permissions on a registered repository. Each one is separate; write includes read.',
     options: { access: { type: 'string' } },
     async run(context) {
       const harness = await context.harness();
       const id = required(context.args[0], 'the repository id');
-      const access = oneOf<RepositoryAccess>(context.values.access, ['read', 'write'], 'access');
-      harness.grantRepositoryAccess(id, required(access, '--access') as RepositoryAccess);
+      const access = accessList(context.values.access, ['read', 'write', 'index', 'materialize', 'publish']);
+      if (access.length === 0) throw new HdpError('usage', 'missing --access');
+      harness.grantRepositoryAccess(id, access);
       return harness.inspectWorkspace().repositories.find((repository) => repository.id === id);
     },
     render: ((result: { id: string; access: string[] }) =>
@@ -439,7 +425,7 @@ const COMMANDS: Record<string, Command> = {
   },
   infer: {
     usage:
-      'hdp infer --task TASK (--prompt TEXT | --prompt-file FILE) [--system TEXT] [--phase P] [--max-output-tokens N] [--provider ID] [--model M] [--repo ID]',
+      'hdp infer --task TASK (--prompt TEXT | --prompt-file FILE) [--system TEXT] [--phase P] [--max-output-tokens N] [--provider ID] [--model M] [--repo ID] [--context]',
     summary: 'Run one governed inference for a task: reserve, call, settle.',
     options: {
       task: { type: 'string' },
@@ -451,6 +437,7 @@ const COMMANDS: Record<string, Command> = {
       provider: { type: 'string' },
       model: { type: 'string' },
       repo: { type: 'string' },
+      context: { type: 'boolean' },
     },
     async run(context) {
       const { values } = context;
@@ -476,6 +463,7 @@ const COMMANDS: Record<string, Command> = {
           ...(typeof values.provider === 'string' ? { provider: values.provider } : {}),
           ...(typeof values.model === 'string' ? { model: values.model } : {}),
           ...(typeof values.repo === 'string' ? { repositoryId: values.repo } : {}),
+          ...(values.context === true ? { context: true } : {}),
         },
         controller.signal,
       );
@@ -635,65 +623,104 @@ const COMMANDS: Record<string, Command> = {
       )) as Command['render'],
   },
   'eval run': {
-    usage: 'hdp eval run baseline [--provider ID] [--model M]',
-    summary: `Measure consumption of ${BASELINE_SCENARIOS.length} fixed scenarios through the gateway.`,
-    options: { provider: { type: 'string' }, model: { type: 'string' } },
+    usage: `hdp eval run baseline|${BENCHMARKS.join('|')} [--provider ID] [--model M] [--task a,b] [--repetitions N] [--without setting,...] [--sizes 1,5,10]`,
+    summary: `Measure: ${BASELINE_SCENARIOS.length} fixed scenarios through the gateway (baseline), tasks solved and what they cost (efficiency), the same task with 1 to 100 repositories (scalability), dependency decisions on dated fixtures (technology).`,
+    options: {
+      provider: { type: 'string' },
+      model: { type: 'string' },
+      task: { type: 'string' },
+      repetitions: { type: 'string' },
+      without: { type: 'string' },
+      sizes: { type: 'string' },
+    },
     async run(context) {
-      if (context.args[0] !== 'baseline')
-        throw new HdpError('usage', 'only `hdp eval run baseline` exists in MVP 1');
+      // The benchmarks build workspaces of their own; only the baseline measures this one.
+      if (context.args[0] !== 'baseline') return runBenchmark(context.args[0], context);
       return runBaseline(await context.harness(), {
         ...(typeof context.values.provider === 'string' ? { provider: context.values.provider } : {}),
         ...(typeof context.values.model === 'string' ? { model: context.values.model } : {}),
       });
     },
-    render: ((report: Awaited<ReturnType<typeof runBaseline>>) =>
-      [
-        fields([
-          ['provider', report.provider],
-          ['registered repositories', report.registeredRepositories],
-          ['charged tokens', report.totals.chargedTokens],
-          ['failed scenarios', report.totals.failed],
-        ]),
-        '',
-        table(
-          [
-            'scenario',
-            'status',
-            'mode',
-            'estimated input',
-            'input',
-            'cached',
-            'output',
-            'total',
-            'calls',
-            'precision',
-            'overrun',
-          ],
-          report.scenarios.map((scenario) => [
-            scenario.id,
-            scenario.status,
-            scenario.mode,
-            scenario.estimatedInputTokens,
-            scenario.totalInputTokens,
-            scenario.cachedInputTokens,
-            scenario.outputTokens,
-            scenario.totalTokens,
-            scenario.modelCalls,
-            scenario.precision,
-            scenario.overrun === undefined ? '-' : scenario.overrun ? 'YES' : 'no',
-          ]),
-        ),
-        ...report.scenarios
-          .filter((scenario) => scenario.error)
-          .map((scenario) => `\n${scenario.id} failed: ${scenario.error}`),
-        '',
-        ...report.notes.map((note) => `note: ${note}`),
-        ...(report.path ? [`report: ${report.path}`] : []),
-      ].join('\n')) as Command['render'],
+    exitCode: ((result: Awaited<ReturnType<typeof runBaseline>> | BenchmarkResult) =>
+      'benchmark' in result ? benchmarkExitCode(result) : 0) as Command['exitCode'],
+    render: ((report: Awaited<ReturnType<typeof runBaseline>> | BenchmarkResult) =>
+      'benchmark' in report
+        ? renderBenchmark(report)
+        : [
+            fields([
+              ['provider', report.provider],
+              ['registered repositories', report.registeredRepositories],
+              ['charged tokens', report.totals.chargedTokens],
+              ['failed scenarios', report.totals.failed],
+            ]),
+            '',
+            table(
+              [
+                'scenario',
+                'status',
+                'mode',
+                'estimated input',
+                'input',
+                'cached',
+                'output',
+                'total',
+                'calls',
+                'precision',
+                'overrun',
+              ],
+              report.scenarios.map((scenario) => [
+                scenario.id,
+                scenario.status,
+                scenario.mode,
+                scenario.estimatedInputTokens,
+                scenario.totalInputTokens,
+                scenario.cachedInputTokens,
+                scenario.outputTokens,
+                scenario.totalTokens,
+                scenario.modelCalls,
+                scenario.precision,
+                scenario.overrun === undefined ? '-' : scenario.overrun ? 'YES' : 'no',
+              ]),
+            ),
+            ...report.scenarios
+              .filter((scenario) => scenario.error)
+              .map((scenario) => `\n${scenario.id} failed: ${scenario.error}`),
+            '',
+            ...report.notes.map((note) => `note: ${note}`),
+            ...(report.path ? [`report: ${report.path}`] : []),
+          ].join('\n')) as Command['render'],
   },
 };
 
-type Workspace = ReturnType<Harness['inspectWorkspace']>;
+const COMMANDS: Record<string, Command> = {
+  ...CORE_COMMANDS,
+  ...assuranceCommands,
+  ...systemsCommands,
+  ...technologyCommands,
+  ...contextCommands,
+  ...runCommands,
+  ...toolCommands,
+  ...coordinationCommands,
+  ...extensionCommands,
+  ...lifecycleCommands,
+  ...learningCommands,
+  ...metaCommands,
+};
+
+function accessList(
+  value: string | boolean | undefined,
+  allowed: readonly RepositoryAccess[],
+): RepositoryAccess[] {
+  const items = list(value);
+  for (const item of items) {
+    if (!allowed.includes(item as RepositoryAccess)) {
+      throw new HdpError('usage', `--access accepts: ${allowed.join(', ')}`);
+    }
+  }
+  return items as RepositoryAccess[];
+}
+
+type Workspace = ReturnType<Harness['inspectWorkspace']> & { lock?: { locked: boolean; drift: string[] } };
 
 function renderWorkspace(workspace: Workspace): string {
   return [
@@ -717,13 +744,20 @@ function renderWorkspace(workspace: Workspace): string {
         repository.systems.join(', '),
       ]),
     ),
+    ...(workspace.lock?.locked
+      ? [
+          '',
+          workspace.lock.drift.length ? 'workspace.lock is out of date:' : 'workspace.lock is in sync',
+          ...workspace.lock.drift.map((item) => `  - ${item}`),
+        ]
+      : []),
   ].join('\n');
 }
 
 function help(): string {
   const width = Math.max(...Object.keys(COMMANDS).map((name) => name.length));
   return [
-    'hdp — Harness Development Platform (MVP 1: Trusted Resource Kernel)',
+    'hdp — Harness Development Platform',
     '',
     'Usage: hdp <command> [options]   Global options: --json, --cwd DIR, --help',
     '',
@@ -775,11 +809,13 @@ export async function main(argv: string[]): Promise<number> {
       args: parsed.positionals.slice(commandWords),
       values,
       harness: async () => {
-        harness ??= await createHarness({ cwd });
+        harness ??= await createHarness({ cwd, tolerant: found.command.diagnostic === true });
         return harness;
       },
     };
     const result = await found.command.run(context);
+    // A command that owns the output stream (a server) returns nothing to print.
+    if (result === undefined) return 0;
     if (json) console.log(JSON.stringify(result, null, 2));
     else
       console.log(
@@ -787,7 +823,7 @@ export async function main(argv: string[]): Promise<number> {
           ? (found.command.render as (value: unknown) => string)(result)
           : JSON.stringify(result, null, 2),
       );
-    return 0;
+    return found.command.exitCode?.(result as never) ?? 0;
   } catch (error) {
     const hdpError =
       error instanceof HdpError

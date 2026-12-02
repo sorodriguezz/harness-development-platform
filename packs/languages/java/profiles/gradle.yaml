@@ -1,0 +1,23 @@
+# Checks of a Gradle project. The wrapper is preferred: it pins the Gradle version.
+apiVersion: hdp.io/v1
+kind: QualityProfileTemplate
+id: gradle
+when: { anyFiles: [build.gradle, build.gradle.kts] }
+variables:
+  gradle:
+    - { when: { files: [gradlew] }, value: ./gradlew }
+    - { value: gradle }
+checks:
+  - id: compile
+    gate: G1
+    command: "{{gradle}} -q --console=plain compileTestJava"
+    provides: [typecheck]
+  - id: test
+    gate: G1
+    command: "{{gradle}} -q --console=plain test"
+    provides: [unit]
+  - id: checkstyle
+    gate: G1
+    command: "{{gradle}} -q --console=plain checkstyleMain"
+    provides: [lint]
+    when: { files: [build.gradle], text: { file: build.gradle, pattern: "checkstyle" } }

@@ -97,7 +97,7 @@ export class InferenceGateway {
       context: { workspaceId },
     });
 
-    const budgetIds = this.#deps.budgetsFor(request.taskId);
+    const budgetIds = [...this.#deps.budgetsFor(request.taskId), ...(request.budgetIds ?? [])];
     const timeoutMs = request.timeoutMs ?? this.#deps.defaultTimeoutMs;
     const model = request.model ?? this.#deps.modelFor(providerId);
     const providerRequest: ProviderRequest = {
@@ -106,6 +106,8 @@ export class InferenceGateway {
       timeoutMs,
       ...(request.system ? { system: request.system } : {}),
       ...(model ? { model } : {}),
+      ...(request.effort ? { effort: request.effort } : {}),
+      ...(request.workingDirectory ? { workingDirectory: request.workingDirectory } : {}),
     };
     const estimate = estimateInput(provider, providerRequest, this.#deps.estimation);
 

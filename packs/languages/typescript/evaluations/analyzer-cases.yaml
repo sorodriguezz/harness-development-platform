@@ -1,0 +1,34 @@
+apiVersion: hdp.io/v1
+kind: AnalyzerCases
+analyzer: typescript
+cases:
+  - name: declarations
+    file: src/reservations.ts
+    source: |
+      // function inComment() {}
+      const text = "class InString {}";
+      export async function validateReservation(input: Reservation): Promise<boolean> {
+        return input.id.length > 0;
+      }
+
+      export class ReservationService {
+        async cancel(id: string): Promise<void> {
+          await this.audit(id);
+        }
+
+        private audit(id: string): void {
+        }
+      }
+
+      export interface Reservation { id: string }
+      export type Status = "open" | "closed";
+      export const LIMIT = 10;
+    expect:
+      - validateReservation function
+      - ReservationService class
+      - ReservationService.cancel method
+      - ReservationService.audit method
+      - Reservation interface
+      - Status type
+      - LIMIT constant
+    absent: [inComment, InString]

@@ -47,7 +47,25 @@ describe('harness configuration', () => {
       skills: { loading: 'progressive' },
       metaHarness: { enabled: true },
     });
-    assert.deepEqual(notImplemented, ['context', 'metaHarness', 'skills']);
+    // The section exists since MVP 12; a key of it that nothing reads is still reported.
+    assert.deepEqual(notImplemented, ['context.strategy', 'metaHarness.enabled', 'skills.loading']);
+    // Only what the file contains is reported: defaults filled in by HDP are not.
+    assert.deepEqual(
+      parseHarnessConfig({ execution: { sandbox: { mode: 'process' }, scheduling: {} } }).notImplemented,
+      ['execution.scheduling'],
+    );
+  });
+
+  it('container sandbox mode needs an image', () => {
+    assert.throws(() => parseHarnessConfig({ execution: { sandbox: { mode: 'container' } } }), HdpError);
+    const { config } = parseHarnessConfig({
+      execution: { sandbox: { mode: 'container', image: 'node:26' } },
+    });
+    assert.deepEqual(
+      [config.execution.sandbox.mode, config.execution.sandbox.image],
+      ['container', 'node:26'],
+    );
+    assert.equal(parseHarnessConfig({}).config.execution.sandbox.mode, 'process');
   });
 
   it('rejects invalid values with the path of each problem', () => {

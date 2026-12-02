@@ -1,0 +1,21 @@
+apiVersion: hdp.io/v1
+kind: AnalyzerCases
+analyzer: python
+cases:
+  - name: classes-and-functions
+    file: app/booking.py
+    source: |
+      class Booking:
+          def cancel(self):
+              return True
+
+          def _hidden(self):
+              pass
+
+      def main():
+          pass
+    expect:
+      - Booking class
+      - Booking.cancel method
+      - Booking._hidden method
+      - main function

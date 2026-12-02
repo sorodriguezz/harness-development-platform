@@ -58,6 +58,8 @@ function emptyManifest(id: string, repositories: RepositoryManifest[] = []): Wor
     repositories,
     components: [],
     systems: [],
+    relationships: [],
+    contracts: [],
   };
 }
 

@@ -1,0 +1,18 @@
+id: INV-001
+objective: Never reserve more units than what is free
+category: bugfix
+requirements: [REQ-STOCK-1]
+invariants:
+  - Reserved units never exceed available units.
+acceptance:
+  - id: AC-001
+    behavior: A reservation larger than the free units is refused.
+    verification: [unit]
+    mandatory: true
+scope:
+  write: [java-inventory]
+  verify: [java-inventory]
+  allowedPaths:
+    java-inventory: [src/main/**]
+protectedPaths:
+  java-inventory: [src/test/**]

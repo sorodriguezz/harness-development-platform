@@ -1,0 +1,31 @@
+# Declarations of TypeScript and JavaScript sources, found lexically.
+apiVersion: hdp.io/v1
+kind: LanguageAnalyzer
+id: typescript
+extensions: [.ts, .tsx, .mts, .cts, .js, .jsx, .mjs, .cjs]
+blocks: braces
+mask: true
+declarations:
+  - kind: function
+    pattern: '^(?<exported>export\s+)?(?:default\s+)?(?:async\s+)?function\*?\s+(?<name>[A-Za-z_$][\w$]*)'
+    exported: { group: exported }
+  - kind: class
+    pattern: '^(?<exported>export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+(?<name>[A-Za-z_$][\w$]*)'
+    exported: { group: exported }
+    container: true
+  - kind: interface
+    pattern: '^(?<exported>export\s+)?interface\s+(?<name>[A-Za-z_$][\w$]*)'
+    exported: { group: exported }
+  - kind: type
+    pattern: '^(?<exported>export\s+)?type\s+(?<name>[A-Za-z_$][\w$]*)\s*(?:<[^=]*>)?\s*='
+    exported: { group: exported }
+  - kind: enum
+    pattern: '^(?<exported>export\s+)?(?:const\s+)?enum\s+(?<name>[A-Za-z_$][\w$]*)'
+    exported: { group: exported }
+  - kind: constant
+    pattern: '^(?<exported>export\s+)?(?:const|let|var)\s+(?<name>[A-Za-z_$][\w$]*)\s*[:=]'
+    exported: { group: exported }
+members:
+  pattern: '^\s+(?:(?:public|private|protected|static|async|override|readonly|abstract)\s+)*(?<name>#?[A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\([^)]*\)?[^;]*\{\s*$'
+  exclude: [if, for, while, switch, catch, return, function, constructor]
+  exported: { inheritContainer: true, unlessName: "^#", unlessLine: '\bprivate\b' }

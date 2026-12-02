@@ -1,0 +1,24 @@
+# Declarations of Java sources, found lexically. Members are named after the outermost type.
+apiVersion: hdp.io/v1
+kind: LanguageAnalyzer
+id: java
+extensions: [.java]
+blocks: braces
+mask: true
+declarations:
+  - kind: interface
+    pattern: '^\s*(?<visibility>public\s+|protected\s+|private\s+)?(?:(?:static|final|abstract|sealed)\s+)*interface\s+(?<name>[A-Za-z_]\w*)'
+    exported: { group: visibility, equals: public }
+    container: true
+  - kind: enum
+    pattern: '^\s*(?<visibility>public\s+|protected\s+|private\s+)?(?:(?:static|final|abstract|sealed)\s+)*enum\s+(?<name>[A-Za-z_]\w*)'
+    exported: { group: visibility, equals: public }
+    container: true
+  - kind: class
+    pattern: '^\s*(?<visibility>public\s+|protected\s+|private\s+)?(?:(?:static|final|abstract|sealed)\s+)*(?:class|record)\s+(?<name>[A-Za-z_]\w*)'
+    exported: { group: visibility, equals: public }
+    container: true
+members:
+  pattern: '^\s+(?<visibility>public|protected|private)?\s*(?:(?:static|final|abstract|synchronized)\s+)*[\w<>\[\], ?]+\s+(?<name>[a-zA-Z_]\w*)\s*\([^)]*\)[^;{]*\{\s*$'
+  exclude: [if, for, while, switch, catch, return, function, constructor]
+  exported: { group: visibility, equals: public }

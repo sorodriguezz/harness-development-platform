@@ -204,6 +204,7 @@ describe('workspace snapshot', () => {
         repositories: all.registry.list(workspace.id),
         writable: ['core'],
         harnessLockHash: 'sha256:lock',
+        graphHash: 'sha256:graph',
         principalId: 'user:ana',
       });
     return { ...all, workspace, core, bff, take };
@@ -268,6 +269,7 @@ describe('workspace snapshot', () => {
       repositories: [missing],
       writable: [],
       harnessLockHash: 'sha256:lock',
+      graphHash: 'sha256:graph',
       principalId: 'user:ana',
     });
     assert.deepEqual(result.skipped, [{ repositoryId: 'ghost', reason: 'not materialized on disk' }]);

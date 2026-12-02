@@ -1,6 +1,7 @@
 // Stand-in for the `claude` binary, driven by FAKE_CLAUDE_MODE. It lets the adapter be tested
 // through a real child process without spending tokens.
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const fixture = (name: string) =>
@@ -38,6 +39,16 @@ switch (mode) {
   case 'hang':
     setTimeout(() => {}, 600_000);
     break;
+  case 'agentic': {
+    // Behaves like the CLI editing files in its working directory.
+    const edits = JSON.parse(process.env.FAKE_CLAUDE_EDITS ?? '{}') as Record<string, string>;
+    for (const [path, content] of Object.entries(edits)) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    }
+    process.stdout.write(fixture('result-success.json'));
+    break;
+  }
   case 'echo': {
     // Reports what the adapter passed, so tests can assert on the invocation itself.
     const base = JSON.parse(fixture('result-success.json'));

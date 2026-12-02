@@ -1,0 +1,12 @@
+kind: KnowledgeSource
+metadata:
+  id: pack-languages-typescript
+provider:
+  type: filesystem
+  path: .
+formats: [markdown]
+scope: organization
+authority: approved-reference
+security:
+  classification: public
+  allowExternalModel: true

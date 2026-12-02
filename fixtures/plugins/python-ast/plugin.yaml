@@ -1,0 +1,20 @@
+# Example plugin written in another language: Python sources read with Python's own parser
+# instead of lexical rules. It is an arbitrary executable, so it runs only inside a container
+# sandbox or after a person enables it as trusted.
+apiVersion: hdp.io/v1
+kind: HarnessPlugin
+metadata:
+  id: examples/python-ast
+  version: 1.0.0
+  description: Python declarations from the abstract syntax tree, including nested and async definitions.
+compatibility:
+  extensionApi: "^1.0.0"
+runtime:
+  type: process
+  command: [python3, analyzer.py]
+provides:
+  - point: repository.analyzer
+    id: python-ast
+    mode: replace
+    replaces: python
+    extensions: [.py]

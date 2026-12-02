@@ -11,6 +11,8 @@ export type ErrorCode =
   | 'provider-error'
   | 'cancelled'
   | 'conflict'
+  | 'verification-failed'
+  | 'verification-error'
   | 'internal';
 
 export class HdpError extends Error {
@@ -68,5 +70,7 @@ export const EXIT_CODES: Record<ErrorCode, number> = {
   'provider-error': 5,
   cancelled: 7,
   conflict: 8,
+  'verification-failed': 9,
+  'verification-error': 10,
   internal: 1,
 };

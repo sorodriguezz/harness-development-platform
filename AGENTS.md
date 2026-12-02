@@ -18,15 +18,24 @@ node apps/cli/main.ts --help
 - Solo sintaxis TypeScript borrable: sin `enum`, `namespace` ni parameter properties.
   Los imports relativos llevan extensión `.ts`.
 - Cada módulo (`core/contracts`, `economics/budget`, …) se consume por su `index.ts`.
-- Dirección de dependencias: `core` no importa nada de fuera; `systems`, `economics` y
-  `adapters` solo importan `core`; `platform/harness-factory` es el único que conoce
-  adaptadores concretos. `tests/architecture/boundaries.test.ts` lo hace cumplir.
+- Dirección de dependencias: `core` no importa nada de fuera; `systems`, `economics`,
+  `engineering`, `execution`, `learning` y `adapters` solo importan `core`;
+  `platform/harness-factory` es el único que conoce adaptadores concretos.
+  `tests/architecture/boundaries.test.ts` lo hace cumplir.
 - Toda llamada a un modelo pasa por `InferenceGateway`. No invocar un proveedor directamente.
-- Las reglas viven en la capa de casos de uso (`platform/harness-factory/harness.ts`) o más
-  abajo, nunca en un comando del CLI.
+- Las reglas viven en la capa de casos de uso (`platform/harness-factory/`, un archivo por
+  área) o más abajo, nunca en un comando del CLI (`apps/cli/commands/`).
+- El veredicto de una verificación sale del motor (`engineering/verification`), a partir de
+  códigos de salida y digests. Nunca de lo que diga un agente o un modelo.
 - Las pruebas van junto al código (`*.test.ts`); las de extremo a extremo y adversariales en
   `tests/`. Usan el proveedor `native-governed` o `tests/support/fake-claude.ts`.
 - No crear carpetas, stubs ni tablas para capacidades que el MVP activo no ejecuta y prueba.
+
+## Registro de pendientes
+
+Los límites conocidos, las mejoras propuestas y las decisiones que debe tomar el responsable
+del proyecto se acumulan en `docs/backlog.md`. El estado de cada entregable está en
+`docs/status.md`. Actualizar ambos al cerrar cada incremento.
 
 ## Al terminar un cambio
 

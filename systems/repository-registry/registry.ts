@@ -113,12 +113,29 @@ export class RepositoryRegistry {
 
       // Catalog relations are replaced as a whole: the manifest is their source of truth.
       this.#db.prepare('DELETE FROM system_components WHERE workspace_id = ?').run(workspace.id);
+      // Facts learned by indexing (the package a component publishes) survive a manifest edit.
+      const packageNames = new Map(
+        (
+          this.#db
+            .prepare('SELECT id, package_name FROM components WHERE workspace_id = ?')
+            .all(workspace.id) as unknown as { id: string; package_name: string | null }[]
+        ).map((row) => [row.id, row.package_name]),
+      );
       this.#db.prepare('DELETE FROM components WHERE workspace_id = ?').run(workspace.id);
       this.#db.prepare('DELETE FROM systems WHERE workspace_id = ?').run(workspace.id);
       for (const component of workspace.manifest.components) {
         this.#db
-          .prepare('INSERT INTO components (workspace_id, id, repository_id, path) VALUES (?, ?, ?, ?)')
-          .run(workspace.id, component.id, component.repository, component.path ?? null);
+          .prepare(
+            'INSERT INTO components (workspace_id, id, repository_id, path, kind, package_name) VALUES (?, ?, ?, ?, ?, ?)',
+          )
+          .run(
+            workspace.id,
+            component.id,
+            component.repository,
+            component.path ?? null,
+            component.kind,
+            packageNames.get(component.id) ?? null,
+          );
       }
       for (const system of workspace.manifest.systems) {
         this.#db.prepare('INSERT INTO systems (workspace_id, id) VALUES (?, ?)').run(workspace.id, system.id);
@@ -146,6 +163,12 @@ export class RepositoryRegistry {
     if (!row)
       throw new HdpError('not-found', `repository "${repositoryId}" is not registered in this workspace`);
     return toRecord(row);
+  }
+
+  setLifecycle(workspaceId: Id, repositoryId: Id, lifecycle: RepositoryLifecycle): void {
+    this.#db
+      .prepare('UPDATE repositories SET lifecycle = ? WHERE workspace_id = ? AND id = ?')
+      .run(lifecycle, workspaceId, repositoryId);
   }
 
   /** Systems a repository belongs to, through its components (many-to-many). */

@@ -51,12 +51,14 @@ export class Kernel {
     return this.#deps.workspaceId;
   }
 
-  /** Decides and records. Every decision, allowed or denied, leaves an audit event (K-01). */
-  authorize(request: AuthorizationRequest): AuthorizationDecision {
+  /** Decides and records. Every denial, and by default every approval, leaves an audit event (K-01). */
+  authorize(request: AuthorizationRequest, options: { recordAllowed?: boolean } = {}): AuthorizationDecision {
     const decision = evaluateAuthorization(request, {
       layers: this.#layers,
       grants: this.#grantsFor(request),
     });
+    // Bulk filtering (e.g. which of N repositories may be indexed) records denials only.
+    if (decision.allowed && options.recordAllowed === false) return decision;
     const event = {
       type: decision.allowed ? ('authorization.allowed' as const) : ('authorization.denied' as const),
       workspaceId: request.context.workspaceId,
@@ -73,6 +75,14 @@ export class Kernel {
       request.principal.taskId ? { ...event, taskId: request.principal.taskId } : event,
     );
     return decision;
+  }
+
+  /**
+   * Decides without recording. For answering "what may this principal see?" over many
+   * resources: listing is not an attempt. Anything that acts uses `authorize` or `require`.
+   */
+  check(request: AuthorizationRequest): AuthorizationDecision {
+    return evaluateAuthorization(request, { layers: this.#layers, grants: this.#grantsFor(request) });
   }
 
   /** Like `authorize`, but throws when denied. */
