@@ -412,6 +412,23 @@ Lo que conviene saber:
 - HDP no ve lo que tu agente gasta por su cuenta en la conversación. Mide y limita lo que
   ejecuta él mismo: el modo delegado.
 
+Con `hdp init --agent opencode` se integra también OpenCode (sin hook que rechace tus comandos).
+En las integraciones de Claude Code y Codex, un hook rechaza que el agente escriba comandos
+`hdp` que son tuyos (`approve`, `apply`, `quality approve`, `budget expand`…).
+
+## Pedírselo a HDP directamente
+
+Sin un agente de por medio, HDP abre la tarea y la ejecuta con el CLI de `agents.runs`:
+
+```bash
+hdp run "corrige el solape de reservas" --repo mi-proyecto --profile thorough
+hdp chat                    # una petición por línea; /apply, /patch, /budget, /profile, /exit
+```
+
+`--profile` sube el cuidado de la tarea: `thorough` exige al menos riesgo medio y `critical`
+riesgo alto (checks más estrictos y tu aprobación). Nunca baja el riesgo que HDP encontró. El
+resultado queda en una copia aislada hasta que lo aplicas.
+
 El diseño y las pruebas contra los CLI reales están en
 [ADR-021](docs/adr/021-agent-sessions.md).
 

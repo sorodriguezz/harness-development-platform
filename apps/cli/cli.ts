@@ -28,6 +28,7 @@ import {
 } from '../../platform/harness-factory/index.ts';
 import { initWorkspace } from '../../systems/workspace/index.ts';
 import { assuranceCommands } from './commands/assurance.ts';
+import { chatCommands } from './commands/chat.ts';
 import { contextCommands } from './commands/context.ts';
 import { coordinationCommands } from './commands/coordination.ts';
 import { extensionCommands } from './commands/extensions.ts';
@@ -821,6 +822,7 @@ const COMMANDS: Record<string, Command> = {
   ...learningCommands,
   ...metaCommands,
   ...integrationCommands,
+  ...chatCommands,
 };
 
 function accessList(

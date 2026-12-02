@@ -1,8 +1,8 @@
 // Commands for runs: the engineering loop, its recovery, approval and delivery.
-import type { EngineeringRun } from '../../../core/contracts/index.ts';
-import type { Harness } from '../../../platform/harness-factory/index.ts';
+import { type EngineeringRun, HdpError } from '../../../core/contracts/index.ts';
+import { type Harness, PROFILES, type Profile } from '../../../platform/harness-factory/index.ts';
 import { fields, table } from '../render.ts';
-import { type Command, required, text } from '../shared.ts';
+import { type Command, integer, list, oneOf, required, text } from '../shared.ts';
 
 type Runs = Harness['runs'];
 
@@ -10,7 +10,7 @@ type Runs = Harness['runs'];
 const runExitCode = (run: EngineeringRun): number =>
   run.status === 'completed' || run.status === 'awaiting_approval' ? 0 : run.status === 'cancelled' ? 7 : 10;
 
-function renderRun(run: EngineeringRun): string {
+export function renderRun(run: EngineeringRun): string {
   const last = run.attempts.at(-1);
   return [
     fields([
@@ -48,19 +48,37 @@ function renderRun(run: EngineeringRun): string {
 
 export const runCommands: Record<string, Command> = {
   run: {
-    usage: 'hdp run <TASK> [--provider ID]',
+    usage:
+      'hdp run <TASK> [--provider ID]  |  hdp run "what you want" [--repo a,b] [--profile balanced|thorough|critical] [--max-tokens N]',
     summary:
-      'Run a task: implement in an isolated copy, verify, repair from evidence, stop when verified or blocked.',
-    options: { provider: { type: 'string' } },
+      'Run a task: implement in an isolated copy, verify, repair from evidence, stop when verified or blocked. Given words instead of a task id, open the task first and run it.',
+    options: {
+      provider: { type: 'string' },
+      repo: { type: 'string' },
+      profile: { type: 'string' },
+      'max-tokens': { type: 'string' },
+    },
     async run(context) {
       const provider = text(context.values.provider);
       const controller = new AbortController();
       process.once('SIGINT', () => controller.abort());
-      return (await context.harness()).runs.start(
-        required(context.args[0], 'the task id'),
-        provider ? { provider } : {},
+      const harness = await context.harness();
+      const [first] = context.args;
+      if (first && /^TASK-\d+$/.test(first) && context.args.length === 1)
+        return harness.runs.start(first, provider ? { provider } : {}, controller.signal);
+      if (provider) throw new HdpError('usage', '--provider applies to a task id; words use agents.runs');
+      const profile = oneOf<Profile>(context.values.profile, PROFILES, 'profile');
+      const maxTokens = integer(context.values['max-tokens'], 'max-tokens');
+      const result = await harness.managed.run(
+        required(context.args.join(' ').trim() || undefined, 'what you want done, or a task id'),
+        {
+          repositories: list(context.values.repo),
+          ...(profile ? { profile } : {}),
+          ...(maxTokens === undefined ? {} : { maxTokens }),
+        },
         controller.signal,
       );
+      return result.run;
     },
     render: renderRun as Command['render'],
     exitCode: runExitCode as Command['exitCode'],

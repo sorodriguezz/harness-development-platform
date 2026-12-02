@@ -20,6 +20,9 @@ import {
   hasBlock,
   importsAgentsMd,
   MARKDOWN_BLOCK,
+  opencodeConfigWith,
+  opencodeConfigWithout,
+  opencodeServerConfigured,
   TOML_BLOCK,
   withBlock,
   withoutBlock,
@@ -28,7 +31,7 @@ import { HdpError, type Principal } from '../../core/contracts/index.ts';
 import type { AssuranceUseCases } from './assurance.ts';
 import type { HarnessParts } from './harness.ts';
 
-export const INTEGRATION_AGENTS = ['claude-code', 'codex'] as const;
+export const INTEGRATION_AGENTS = ['claude-code', 'codex', 'opencode'] as const;
 export type IntegrationAgent = (typeof INTEGRATION_AGENTS)[number];
 
 export interface IntegrateOptions {
@@ -72,10 +75,18 @@ export interface IntegrationStatus {
 }
 
 /** The providers of each CLI: the one that answers an inference and the one that edits code. */
-const AGENT_PROVIDERS: Record<IntegrationAgent, { default: string; runs: string }> = {
+/** OpenCode has no provider in HDP: it can use HDP, but HDP cannot run tasks with it. */
+const AGENT_PROVIDERS: Record<IntegrationAgent, { default: string; runs: string } | undefined> = {
   'claude-code': { default: 'claude-code', runs: 'claude-code-agent' },
   codex: { default: 'codex', runs: 'codex-agent' },
+  opencode: undefined,
 };
+const COMMANDS: Record<IntegrationAgent, string> = {
+  'claude-code': 'claude',
+  codex: 'codex',
+  opencode: 'opencode',
+};
+const OPENCODE_CONFIG = 'opencode.json';
 /** The hook command: this installation of hdp, quoted for a shell, and the guard. */
 const guardCommand = (command: string[]): string =>
   `${command.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(' ')} hook guard`;
@@ -89,6 +100,7 @@ const GIT_EXCLUDE = '.git/info/exclude';
 const PERSONAL_FILES: Record<IntegrationAgent, string[]> = {
   'claude-code': [CLAUDE_MCP, CLAUDE_SETTINGS],
   codex: [CODEX_CONFIG],
+  opencode: [OPENCODE_CONFIG],
 };
 /** Where the state lives. An agent may start its servers without the variables of the shell. */
 const STATE_VARIABLES = ['HDP_STATE_DIR', 'XDG_STATE_HOME'] as const;
@@ -138,18 +150,22 @@ export class IntegrationUseCases {
           `review ${profile.path ?? `${profile.repositoryId}'s .harness/quality.yaml`}, then \`hdp quality approve ${profile.repositoryId}\``,
         );
     }
-    if (config.change === 'unchanged')
+    const providers = AGENT_PROVIDERS[agent];
+    if (!providers)
       next.push(
-        `harness.yaml already exists: make sure its agents section names ${AGENT_PROVIDERS[agent].runs}`,
+        `HDP has no provider for ${agent}: task_delegate and hdp run use the CLI named in the agents section of harness.yaml`,
       );
-    next.push(`start \`${agent === 'claude-code' ? 'claude' : 'codex'}\` in this directory`);
+    else if (config.change === 'unchanged')
+      next.push(`harness.yaml already exists: make sure its agents section names ${providers.runs}`);
+    next.push(`start \`${COMMANDS[agent]}\` in this directory`);
     return { agent, config, profiles, integration, next };
   }
 
   #writeAgentsConfig(agent: IntegrationAgent): FileChange {
-    const { default: single, runs } = AGENT_PROVIDERS[agent];
+    const providers = AGENT_PROVIDERS[agent];
     const path = 'harness.yaml';
-    if (this.#read(path) !== undefined) return { path, change: 'unchanged' };
+    if (!providers || this.#read(path) !== undefined) return { path, change: 'unchanged' };
+    const { default: single, runs } = providers;
     return this.#write(
       path,
       [
@@ -190,14 +206,14 @@ export class IntegrationUseCases {
   }
 
   #configured(agent: IntegrationAgent): boolean {
-    return agent === 'claude-code'
-      ? claudeServerConfigured(this.#read(CLAUDE_MCP))
-      : codexServerConfigured(this.#read(CODEX_CONFIG));
+    if (agent === 'claude-code') return claudeServerConfigured(this.#read(CLAUDE_MCP));
+    if (agent === 'codex') return codexServerConfigured(this.#read(CODEX_CONFIG));
+    return opencodeServerConfigured(this.#read(OPENCODE_CONFIG));
   }
 
   /** The instruction file an agent reads here. Claude Code may take its own from AGENTS.md. */
   #instructionFile(agent: IntegrationAgent): string {
-    return agent === 'codex' || importsAgentsMd(this.#read(CLAUDE_MD)) ? AGENTS_MD : CLAUDE_MD;
+    return agent !== 'claude-code' || importsAgentsMd(this.#read(CLAUDE_MD)) ? AGENTS_MD : CLAUDE_MD;
   }
 
   #serverCommand(agent: IntegrationAgent, command: string[]): string[] {
@@ -281,6 +297,11 @@ export class IntegrationUseCases {
       if (options.ask)
         notes.push('Claude Code will ask before it starts the server and before each of its tools.');
       notes.push('A hook refuses, in that session, the `hdp` commands that are decisions of the person.');
+    } else if (agent === 'opencode') {
+      planned.push([OPENCODE_CONFIG, opencodeConfigWith(this.#read(OPENCODE_CONFIG), command, environment)]);
+      notes.push(
+        'No hook refuses, in OpenCode, the `hdp` commands that are decisions of the person: they are yours to keep to yourself.',
+      );
     } else {
       planned.push([
         CODEX_CONFIG,
@@ -318,7 +339,7 @@ export class IntegrationUseCases {
         `Commit ${instructions}: a file that is not committed counts as part of the change of the next task.`,
       );
     notes.push(
-      `Start \`${agent === 'claude-code' ? 'claude' : 'codex'}\` in this directory. HDP is the MCP server \`hdp\`; a session that was already open has to be restarted.`,
+      `Start \`${COMMANDS[agent]}\` in this directory. HDP is the MCP server \`hdp\`; a session that was already open has to be restarted.`,
     );
     return this.#record({ agent, action: 'configured', root: this.#root, files, notes });
   }
@@ -334,6 +355,9 @@ export class IntegrationUseCases {
       if (mcp !== undefined) planned.push([CLAUDE_MCP, claudeMcpJsonWithout(mcp)]);
       const settings = this.#read(CLAUDE_SETTINGS);
       if (settings !== undefined) planned.push([CLAUDE_SETTINGS, claudeSettingsWithout(settings)]);
+    } else if (agent === 'opencode') {
+      const config = this.#read(OPENCODE_CONFIG);
+      if (config !== undefined) planned.push([OPENCODE_CONFIG, opencodeConfigWithout(config)]);
     } else {
       const config = this.#read(CODEX_CONFIG);
       if (config !== undefined) planned.push([CODEX_CONFIG, codexConfigWithout(config)]);
@@ -371,8 +395,8 @@ export class IntegrationUseCases {
       return {
         agent,
         configured,
-        server: agent === 'claude-code' ? CLAUDE_MCP : CODEX_CONFIG,
-        instructions: instructed ? file : null,
+        server: PERSONAL_FILES[agent][0] as string,
+        instructions: configured && instructed ? file : null,
         notes,
       };
     });

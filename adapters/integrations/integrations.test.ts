@@ -14,6 +14,9 @@ import {
   hasBlock,
   importsAgentsMd,
   MARKDOWN_BLOCK,
+  opencodeConfigWith,
+  opencodeConfigWithout,
+  opencodeServerConfigured,
   withBlock,
   withoutBlock,
 } from './index.ts';
@@ -165,5 +168,27 @@ describe('the files Codex reads', () => {
     assert.equal(codexTrusts(config, '/work/bare'), false, 'a key of the next table is not its own');
     assert.equal(codexTrusts(config, '/work/unknown'), false);
     assert.equal(codexTrusts(undefined, '/work/app'), false);
+  });
+});
+
+describe('the file OpenCode reads', () => {
+  it('adds the server under mcp.servers next to what the person has, and takes only it out', () => {
+    const created = JSON.parse(opencodeConfigWith(undefined, COMMAND, { HDP_STATE_DIR: '/state' }));
+    assert.deepEqual(created, {
+      mcp: {
+        servers: { hdp: { type: 'local', command: COMMAND, environment: { HDP_STATE_DIR: '/state' } } },
+      },
+    });
+    assert.equal(opencodeConfigWithout(json(created)), undefined);
+    const theirs = json({
+      theme: 'dark',
+      mcp: { servers: { tickets: { type: 'local', command: ['tickets-mcp'] } } },
+      model: 'x',
+    });
+    const merged = opencodeConfigWith(theirs, COMMAND);
+    assert.equal(opencodeServerConfigured(merged), true);
+    assert.equal(opencodeServerConfigured(theirs), false);
+    assert.equal(opencodeConfigWithout(merged), theirs);
+    assert.throws(() => opencodeConfigWith('{ nope', COMMAND), refuses('invalid-config'));
   });
 });

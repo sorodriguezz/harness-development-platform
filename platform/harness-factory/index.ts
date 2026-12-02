@@ -12,6 +12,7 @@ export {
   type SetupResult,
 } from './integrations.ts';
 export { type AdvisoryStatement, type PlanUpgradeInput, parseAdvisoryStatement } from './lifecycle.ts';
+export { PROFILES, type Profile, type RequestOptions } from './managed.ts';
 export {
   SESSION_INSTRUCTIONS,
   SESSION_TOOLS,

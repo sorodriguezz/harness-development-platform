@@ -261,7 +261,7 @@ export class SessionUseCases {
   }
 
   /** The repositories a call is about: the ones named, or the only one there is. */
-  #repositories(named: string[]): Id[] {
+  repositories(named: string[]): Id[] {
     const { workspace, registry } = this.#parts;
     const known = registry.list(workspace.id).map((repository) => repository.id);
     if (named.length) {
@@ -286,7 +286,7 @@ export class SessionUseCases {
   async #open(args: Record<string, unknown>) {
     const { workspace, profiles, loadedConfig } = this.#parts;
     const objective = string(args.objective, 'objective');
-    const repositories = this.#repositories(strings(args.repositories, 'repositories'));
+    const repositories = this.repositories(strings(args.repositories, 'repositories'));
     const readOnly = args.readOnly === true;
     // Nothing a host agent says sizes the task: its budget is the one of the tier it lands in.
     const { task, budget, notes } = await this.#deps.createTask({
@@ -413,7 +413,7 @@ export class SessionUseCases {
 
   async #documentation(args: Record<string, unknown>) {
     const spec = parsePackageSpec(string(args.package, 'package'));
-    const repositoryId = this.#optionalRepository(args.repository) ?? this.#repositories([])[0];
+    const repositoryId = this.#optionalRepository(args.repository) ?? this.repositories([])[0];
     if (!repositoryId) throw new HdpError('usage', 'repository is required');
     const result = await this.#deps.technology.documentation(
       spec,

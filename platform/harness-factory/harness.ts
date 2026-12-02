@@ -96,6 +96,7 @@ import { IntegrationUseCases } from './integrations.ts';
 import { LearningUseCases } from './learning.ts';
 import { LifecycleUseCases } from './lifecycle.ts';
 import { MaintenanceUseCases } from './maintenance.ts';
+import { ManagedUseCases } from './managed.ts';
 import { MetaUseCases } from './meta.ts';
 import { RunsUseCases } from './runs.ts';
 import { SessionUseCases } from './session.ts';
@@ -259,6 +260,8 @@ export class Harness {
   readonly maintenance: MaintenanceUseCases;
   /** The few engineering tools a coding agent the user already works with is given. */
   readonly session: SessionUseCases;
+  /** Managed mode: the person asks in words and HDP opens the task and runs it. */
+  readonly managed: ManagedUseCases;
   /** Letting the coding agent the user already works with use HDP: its files in the project. */
   readonly integrations: IntegrationUseCases;
 
@@ -348,6 +351,12 @@ export class Harness {
       assurance: this.assurance,
       technology: this.technology,
       runs: this.runs,
+    });
+    this.managed = new ManagedUseCases({
+      classify: (input) => this.classify(input),
+      createTask: (input) => this.createTask(input),
+      runs: this.runs,
+      session: this.session,
     });
   }
 

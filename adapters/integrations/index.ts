@@ -26,3 +26,9 @@ export {
   withBlock,
   withoutBlock,
 } from './managed-block.ts';
+export {
+  OPENCODE_SERVER_NAME,
+  opencodeConfigWith,
+  opencodeConfigWithout,
+  opencodeServerConfigured,
+} from './opencode.ts';

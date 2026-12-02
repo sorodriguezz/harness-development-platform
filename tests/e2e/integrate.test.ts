@@ -297,6 +297,7 @@ describe('two agents in one project', () => {
           [
             ['claude-code', true, 'AGENTS.md'],
             ['codex', true, 'AGENTS.md'],
+            ['opencode', false, null],
           ],
         );
 
@@ -422,4 +423,35 @@ describe('hdp init --agent leaves a project ready for a CLI', () => {
       cleanup(parent, stateDir);
     }
   });
+});
+
+describe('hdp integrate opencode', () => {
+  it('writes opencode.json and the instructions, keeps the file out of git, and removes them', () =>
+    using({}, async ({ read, hdp, status }) => {
+      const result = await hdp('integrate', 'opencode');
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(result.changes, {
+        'opencode.json': 'created',
+        'AGENTS.md': 'created',
+        '.git/info/exclude': 'updated',
+      });
+      const server = JSON.parse(read('opencode.json') ?? '').mcp.servers.hdp;
+      assert.deepEqual(server.command, [
+        process.execPath,
+        CLI,
+        'mcp',
+        'serve',
+        '--session',
+        '--agent',
+        'opencode',
+      ]);
+      assert.deepEqual(await status(), ['?? AGENTS.md']);
+      const removed = await hdp('integrate', 'opencode', '--remove');
+      assert.deepEqual(removed.changes, {
+        'opencode.json': 'removed',
+        'AGENTS.md': 'removed',
+        '.git/info/exclude': 'updated',
+      });
+      assert.deepEqual(await status(), []);
+    }));
 });
