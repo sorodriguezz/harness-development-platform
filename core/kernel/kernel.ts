@@ -172,9 +172,53 @@ export class Kernel {
     });
   }
 
+  /**
+   * Withdraws a grant. Like granting, it is a decision of a user: an agent that asks is
+   * denied before anything is written. The grant stays on record, marked as revoked.
+   */
+  revoke(input: { revokedBy: Principal; grantId: Id }): CapabilityGrant {
+    const { db, journal, clock } = this.#deps;
+    if (input.revokedBy.agentId || !input.revokedBy.userId) {
+      this.require({
+        principal: input.revokedBy,
+        action: 'grant.create',
+        resource: `grant:${input.grantId}`,
+        context: { workspaceId: this.workspaceId },
+      });
+      throw new HdpError('authorization-denied', 'only a user principal can revoke grants');
+    }
+    const revokedBy = input.revokedBy.userId;
+    return immediate(db, () => {
+      const row = db
+        .prepare('SELECT * FROM capability_grants WHERE workspace_id = ? AND id = ?')
+        .get(this.workspaceId, input.grantId) as GrantRow | undefined;
+      if (!row) throw new HdpError('not-found', `grant ${input.grantId} does not exist`);
+      if (row.revoked_at) return toGrant(row);
+      const revokedAt = clock.now().toISOString();
+      db.prepare('UPDATE capability_grants SET revoked_at = ? WHERE workspace_id = ? AND id = ?').run(
+        revokedAt,
+        this.workspaceId,
+        input.grantId,
+      );
+      journal.append({
+        type: 'grant.revoked',
+        workspaceId: this.workspaceId,
+        principalId: revokedBy,
+        payload: {
+          grantId: row.id,
+          principalKind: row.principal_kind,
+          principalId: row.principal_id,
+          action: row.action,
+          resource: row.resource,
+        },
+      });
+      return toGrant({ ...row, revoked_at: revokedAt });
+    });
+  }
+
   listGrants(): CapabilityGrant[] {
     const rows = this.#deps.db
-      .prepare('SELECT * FROM capability_grants WHERE workspace_id = ? ORDER BY created_at')
+      .prepare('SELECT * FROM capability_grants WHERE workspace_id = ? ORDER BY created_at, rowid')
       .all(this.workspaceId) as unknown as GrantRow[];
     return rows.map(toGrant);
   }

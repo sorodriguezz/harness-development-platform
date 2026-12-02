@@ -228,6 +228,93 @@ describe('CLI: governed operation on a workspace of three repositories', () => {
   });
 });
 
+describe('CLI: what a person granted or blocked, a person takes back or opens', () => {
+  let ws: TestWorkspace;
+  const hdp = (...args: string[]) => runCli([...args, '--json'], { cwd: ws.root, env: ws.env });
+  const accessOf = async (id: string): Promise<string[]> =>
+    (await hdp('workspace', 'inspect')).json.repositories.find((r: { id: string }) => r.id === id).access;
+
+  before(async () => {
+    ws = await makeWorkspace(2);
+    assert.equal((await hdp('repo', 'grant', 'repo-001', '--access', 'write,index')).code, 0);
+    assert.equal((await hdp('repo', 'grant', 'repo-002', '--access', 'write')).code, 0);
+  });
+  after(() => ws.dispose());
+
+  it('taking write back leaves reading; taking read back takes write with it', async () => {
+    const write = await hdp('repo', 'revoke', 'repo-001', '--access', 'write');
+    assert.equal(write.code, 0, write.stderr);
+    assert.deepEqual(write.json.revoked, ['repository.write']);
+    assert.deepEqual(await accessOf('repo-001'), ['repository.index', 'repository.read']);
+    // A task that writes there is no longer admitted.
+    const denied = await hdp('task', 'create', 'fix the bug', '--write', 'repo-001');
+    assert.deepEqual([denied.code, denied.json.error.code], [3, 'authorization-denied']);
+
+    const read = await hdp('repo', 'revoke', 'repo-002', '--access', 'read');
+    assert.deepEqual(read.json.revoked, ['repository.read', 'repository.write']);
+    assert.deepEqual(await accessOf('repo-002'), []);
+    // Nothing left to take back is said, not an error.
+    const again = await hdp('repo', 'revoke', 'repo-002', '--access', 'read');
+    assert.deepEqual([again.code, again.json.revoked], [0, []]);
+    assert.equal((await hdp('repo', 'revoke', 'repo-002')).code, 2);
+  });
+
+  it('grants are listed, taken back one by one, and stay on record', async () => {
+    const inForce = (await hdp('grant', 'list')).json as { id: string; action: string; resource: string }[];
+    assert.deepEqual(
+      inForce.map((grant) => [grant.action, grant.resource]),
+      [
+        ['repository.read', 'repository:repo-001'],
+        ['repository.index', 'repository:repo-001'],
+      ],
+    );
+    const index = inForce.find((grant) => grant.action === 'repository.index');
+    const revoked = await hdp('grant', 'revoke', index?.id ?? '');
+    assert.equal(revoked.code, 0, revoked.stderr);
+    assert.ok(revoked.json.revokedAt);
+    assert.deepEqual(await accessOf('repo-001'), ['repository.read']);
+    const all = (await hdp('grant', 'list', '--all')).json as { revokedAt?: string }[];
+    assert.deepEqual([all.length, all.filter((grant) => grant.revokedAt).length], [5, 4]);
+    const unknown = await hdp('grant', 'revoke', 'no-such-grant');
+    assert.deepEqual([unknown.code, unknown.json.error.code], [2, 'not-found']);
+    const events = (await hdp('audit', '--type', 'grant.revoked')).json;
+    assert.equal(events.length, 4);
+  });
+
+  it('a budget blocked by a provider that used more than it reserved is opened with a reason', async () => {
+    const task = (await hdp('task', 'create', 'explain the validation module', '--read', 'repo-001')).json
+      .task;
+    // The provider answers with far more output than it was allowed.
+    const exceeding = { ...ws.env, HDP_NATIVE_GOVERNED_OPTIONS: JSON.stringify({ exceedOutputBy: 60 }) };
+    const first = await runCli(
+      ['infer', '--task', task.id, '--prompt', 'explain it', '--max-output-tokens', '20', '--json'],
+      {
+        cwd: ws.root,
+        env: exceeding,
+      },
+    );
+    assert.equal(first.json.overrun, true);
+    const blocked = await hdp('infer', '--task', task.id, '--prompt', 'explain it');
+    assert.deepEqual([blocked.code, blocked.json.error.code], [4, 'budget-blocked']);
+
+    assert.equal((await hdp('budget', 'unblock', task.id)).code, 2);
+    const opened = await hdp('budget', 'unblock', task.id, '--reason', 'the provider was fixed');
+    assert.equal(opened.code, 0, opened.stderr);
+    assert.deepEqual([opened.json.status, opened.json.blockedReason], ['open', undefined]);
+    // What was used stays charged; the task goes on.
+    assert.equal(opened.json.consumedTokens, first.json.usage.tokens.totalTokens);
+    assert.equal((await hdp('infer', '--task', task.id, '--prompt', 'explain it')).code, 0);
+    const [event] = (await hdp('audit', '--type', 'budget.unblocked')).json;
+    assert.deepEqual(
+      [event.payload.blockedFor, event.payload.reason],
+      ['provider-exceeded-reservation', 'the provider was fixed'],
+    );
+    assert.match(event.principalId, /^user:/);
+    // Not blocked any more: there is nothing to open.
+    assert.equal((await hdp('budget', 'unblock', task.id, '--reason', 'again')).code, 8);
+  });
+});
+
 describe('CLI: fast paths for zero and one repository (K-13, SYS-001)', () => {
   const dirs: string[] = [];
   after(() => cleanup(...dirs));

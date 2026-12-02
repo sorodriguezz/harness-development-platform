@@ -182,6 +182,62 @@ describe('configuration layers', () => {
     );
   });
 
+  it('where packages may come from is narrowed by a layer, never widened or left open again', () => {
+    const MIRROR = 'https://npm.corp.example';
+    const PUBLIC = 'https://registry.npmjs.org';
+    const registries = (layers: Parameters<typeof resolveConfiguration>[0]) => {
+      const resolved = resolveConfiguration(layers);
+      return [
+        resolved.loaded.config.technology.policy.approvedRegistries,
+        resolved.rejected.map((rejection) => `${rejection.layer}: ${rejection.reason}`),
+      ];
+    };
+    const organization = layer('organization', {
+      technology: { policy: { approvedRegistries: [MIRROR, PUBLIC] } },
+    });
+    // Nobody restricted it: the first list is a restriction, whoever sets it.
+    assert.deepEqual(
+      registries([layer('user', { technology: { policy: { approvedRegistries: [PUBLIC] } } })]),
+      [[PUBLIC], []],
+    );
+    assert.deepEqual(
+      registries([organization, layer('user', { technology: { policy: { approvedRegistries: [MIRROR] } } })]),
+      [[MIRROR], []],
+    );
+    const [kept, added] = registries([
+      organization,
+      layer('user', { technology: { policy: { approvedRegistries: [MIRROR, 'https://evil.example'] } } }),
+    ]);
+    assert.deepEqual(kept, [MIRROR, PUBLIC]);
+    assert.match(String(added), /user: it adds "https:\/\/evil\.example"/);
+    const [still, emptied] = registries([
+      organization,
+      layer('session', { technology: { policy: { approvedRegistries: [] } } }),
+    ]);
+    assert.deepEqual(still, [MIRROR, PUBLIC]);
+    assert.match(String(emptied), /session: it removes the list, which would allow everything/);
+  });
+
+  it('decisions that need a second person only accumulate, and start no later than was set', () => {
+    const resolved = resolveConfiguration([
+      layer('organization', {
+        governance: { separationOfDuties: { decisions: ['delivery'], deliveryFromRisk: 'medium' } },
+      }),
+      layer('system', { governance: { separationOfDuties: { decisions: ['harness-promotion'] } } }),
+      layer('user', {
+        governance: { separationOfDuties: { decisions: [], deliveryFromRisk: 'critical' } },
+      }),
+    ]);
+    assert.deepEqual(resolved.loaded.config.governance.separationOfDuties, {
+      decisions: ['delivery', 'harness-promotion'],
+      deliveryFromRisk: 'medium',
+    });
+    assert.deepEqual(
+      resolved.rejected.map((rejection) => rejection.path),
+      ['governance.separationOfDuties.deliveryFromRisk'],
+    );
+  });
+
   it('obligations accumulate: no layer can drop what another one added', () => {
     const resolved = resolveConfiguration([
       layer('organization', {

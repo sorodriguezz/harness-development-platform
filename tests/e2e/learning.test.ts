@@ -570,6 +570,42 @@ describe('MVP 11 — a candidate is promoted on a measured benefit, and rejected
   });
 });
 
+describe('MVP 11 — where the workspace asks for it, a skill is promoted by a second person', () => {
+  let ws: LearningWorkspace;
+  after(() => ws.dispose());
+
+  it('whoever had the candidate written and evaluated does not install it; somebody else does', async () => {
+    ws = await makeLearningWorkspace({
+      repositories: { rules: { functions: five('easy') } },
+      harness: { governance: { separationOfDuties: { decisions: ['skill-promotion'] } } },
+    });
+    const author = ws.harness;
+    author.learning.allow('rules', 'system');
+    for (const name of Object.keys(five('easy'))) await ws.attempt('rules', name);
+    author.learning.collect();
+    ws.optimizer.answer = answer(SHORTER_BODY);
+    const { candidate } = await author.learning.optimize(SKILL_ID);
+    assert.equal((await author.learning.evaluate(candidate.id)).decision, 'eligible');
+
+    assert.throws(
+      () => author.learning.promote(candidate.id),
+      isError(
+        'governance-rejected',
+        /promoting a skill needs a second person: \S+ had the candidate written and ran its evaluation/,
+      ),
+    );
+    assert.ok(ws.read(SKILL_FILE).includes(SKILL_BODY));
+    assert.equal(author.learning.show(candidate.id).status, 'validated');
+
+    const reviewer = await ws.open({ userId: 'user:reviewer' });
+    const promoted = reviewer.learning.promote(candidate.id);
+    assert.deepEqual([promoted.version.id, promoted.version.status], [candidate.id, 'active']);
+    assert.ok(ws.read(SKILL_FILE).includes(SHORTER_BODY));
+    const [event] = reviewer.audit({ types: ['skill.promoted'] });
+    assert.equal(event?.principalId, 'user:reviewer');
+  });
+});
+
 describe('MVP 11 — the pipeline has its own budget and stops at it', () => {
   it('an evaluation cut short by the budget is inconclusive, never a verdict', async () => {
     const ws = await makeLearningWorkspace({

@@ -6,6 +6,7 @@ import { cpSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parse, stringify } from 'yaml';
 import { NativeGovernedProvider } from '../../adapters/models/native-governed/index.ts';
 import { loadSpecification } from '../../engineering/specifications/index.ts';
 import { createHarness } from '../../platform/harness-factory/index.ts';
@@ -111,6 +112,36 @@ describe('hdp verify: verdicts from observed results', () => {
       assert.equal(report.results.find((r) => r.policyId === 'unit')?.isolation, DEFAULT_ISOLATION);
       assert.deepEqual(harness.audit({ taskId, types: ['verification.passed'] }).length, 1);
     }));
+
+  it('a long output still names what failed: the failures are kept ahead of how it ended', () =>
+    using(
+      {
+        risk: 'low',
+        profile: (yaml) => {
+          const profile = parse(yaml) as { checks: unknown[] };
+          profile.checks.push({
+            id: 'noisy',
+            gate: 'G1',
+            command:
+              "node -e \"console.log('✖ orders are sorted');console.log('not ok 7 - totals add up');for(let i=0;i<200;i++)console.log('line '+i);process.exit(1)\"",
+          });
+          return stringify(profile);
+        },
+      },
+      async ({ verify }) => {
+        const report = await verify();
+        assert.equal(status(report, 'noisy'), 'failed');
+        const lines = (findings(report, 'noisy')[0]?.actual ?? '').split('\n');
+        // The two failures were printed 200 lines before the end; they are what comes first.
+        assert.deepEqual(lines.slice(0, 4), [
+          '✖ orders are sorted',
+          'not ok 7 - totals add up',
+          '…',
+          'line 160',
+        ]);
+        assert.deepEqual([lines.length, lines.at(-1)], [43, 'line 199']);
+      },
+    ));
 
   it('detects an incorrect implementation (the boundary bug of half-open intervals)', () =>
     using({}, async ({ verify, edit }) => {

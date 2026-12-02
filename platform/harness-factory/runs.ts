@@ -17,6 +17,7 @@ import { repositoryPath } from '../../systems/workspace/index.ts';
 import type { AssuranceUseCases } from './assurance.ts';
 import type { ContextUseCases } from './context.ts';
 import type { HarnessParts, InferInput } from './harness.ts';
+import { requireSecondPerson } from './separation.ts';
 
 /** Identity under which a run's agent acts. It has only what the task's scope grants. */
 const RUN_AGENT = 'agent:run';
@@ -255,7 +256,8 @@ export class RunsUseCases {
    * content that was verified: if the candidate changed since, it is refused.
    */
   async approve(runId: Id): Promise<EngineeringRun> {
-    const { kernel, workspace, runs, repositoryProvider, journal, user, clock } = this.#parts;
+    const { kernel, workspace, runs, repositoryProvider, journal, user, clock, tasks, loadedConfig } =
+      this.#parts;
     const run = this.get(runId);
     kernel.require({
       principal: this.#principal(),
@@ -265,6 +267,22 @@ export class RunsUseCases {
     });
     if (run.status !== 'awaiting_approval')
       throw new HdpError('conflict', `run ${runId} is ${run.status}, not awaiting approval`);
+    const task = tasks.get(run.taskId);
+    requireSecondPerson(
+      loadedConfig.config,
+      'delivery',
+      user,
+      [
+        { id: task.createdBy, did: 'created the task' },
+        {
+          id: journal
+            .query({ taskId: run.taskId, types: ['run.created'] })
+            .find((event) => event.runId === runId)?.principalId,
+          did: 'started the run',
+        },
+      ],
+      { risk: task.contract.risk },
+    );
     const verified = run.attempts.at(-1)?.candidates ?? {};
     for (const [repositoryId, root] of Object.entries(run.workspaces)) {
       if ((await repositoryProvider.treeDigest(root)) !== verified[repositoryId]) {

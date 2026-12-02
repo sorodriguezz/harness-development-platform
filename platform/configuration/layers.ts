@@ -22,7 +22,11 @@ export interface ConfigLayer {
  * removed by a later layer.
  */
 type Control =
-  | { kind: 'min' | 'max' | 'on' | 'off' | 'subset' | 'union' }
+  /**
+   * `subset`: a list of what is allowed, where empty allows nothing. `allowlist`: a list of
+   * what is allowed, where empty means no restriction was set. `union`: a list that only grows.
+   */
+  | { kind: 'min' | 'max' | 'on' | 'off' | 'subset' | 'allowlist' | 'union' }
   | { kind: 'order'; order: readonly string[] };
 
 const CONTROLS: [path: string, control: Control][] = [
@@ -45,6 +49,8 @@ const CONTROLS: [path: string, control: Control][] = [
   ['technology.mode', { kind: 'order', order: ['online', 'offline'] }],
   ['technology.privateScopes', { kind: 'union' }],
   ['technology.maturityDays.*', { kind: 'min' }],
+  // Where packages may come from. Empty: any registry; once a list is set, it only narrows.
+  ['technology.policy.approvedRegistries', { kind: 'allowlist' }],
   ['technology.policy.requireSupportedVersions', { kind: 'on' }],
   ['technology.policy.requireIntegrity', { kind: 'on' }],
   ['technology.exceptions.maxDays', { kind: 'max' }],
@@ -54,6 +60,12 @@ const CONTROLS: [path: string, control: Control][] = [
   ['quality.profiles.*.mutation.minimumScore', { kind: 'min' }],
   ['quality.profiles.*.requiredCapabilities', { kind: 'union' }],
   ['governance.protectedPaths', { kind: 'union' }],
+  ['governance.separationOfDuties.decisions', { kind: 'union' }],
+  // The lower the risk it starts at, the more deliveries need the second person.
+  [
+    'governance.separationOfDuties.deliveryFromRisk',
+    { kind: 'order', order: ['critical', 'high', 'medium', 'low'] },
+  ],
   // How often a comparison is repeated before it is believed: a layer may ask for more.
   ['metaHarness.experiments.repetitions', { kind: 'min' }],
   ['skills.optimization.repetitions', { kind: 'min' }],
@@ -138,6 +150,15 @@ function weakening(control: Control, current: unknown, next: unknown): string | 
     case 'subset': {
       const allowed = new Set(Array.isArray(current) ? current : []);
       const extra = (Array.isArray(next) ? next : []).filter((item) => !allowed.has(item));
+      return extra.length ? `it adds ${extra.map((item) => JSON.stringify(item)).join(', ')}` : undefined;
+    }
+    case 'allowlist': {
+      const allowed = Array.isArray(current) ? current : [];
+      // Nothing was restricted yet: any list is a restriction.
+      if (allowed.length === 0) return undefined;
+      const proposed = Array.isArray(next) ? next : [];
+      if (proposed.length === 0) return 'it removes the list, which would allow everything';
+      const extra = proposed.filter((item) => !allowed.includes(item));
       return extra.length ? `it adds ${extra.map((item) => JSON.stringify(item)).join(', ')}` : undefined;
     }
     case 'union':

@@ -284,6 +284,49 @@ describe('TokenLedger', () => {
     );
   });
 
+  it('a person opens a blocked budget with a reason; one over its limit is raised first', () => {
+    const { ledger, journal } = setup();
+    const create = (maxTokens: number) =>
+      ledger.createBudget({
+        workspaceId: WS,
+        scopeKind: 'task',
+        scopeRef: 'TASK-0001',
+        maxTokens,
+        ceilingTokens: 10_000,
+        principalId: USER,
+      });
+    // Blocked by a provider that used more than it reserved: the budget itself has room.
+    const incident = create(10_000);
+    const { reservation } = ledger.reserveAtomic(request([incident.id], 100));
+    ledger.settleOnce(reservation.id, usage(150), { principalId: USER });
+    expectCode(() => ledger.unblock(incident.id, { principalId: USER, reason: '  ' }), 'usage');
+    const opened = ledger.unblock(incident.id, { principalId: USER, reason: 'the adapter was fixed' });
+    assert.deepEqual([opened.status, opened.blockedReason, opened.consumedTokens], ['open', undefined, 150]);
+    // What was used stays charged, and new calls are admitted again.
+    assert.equal(ledger.reserveAtomic(request([incident.id], 100)).reservation.status, 'reserved');
+    const [event] = journal.query({ types: ['budget.unblocked'] });
+    assert.deepEqual(event?.payload, {
+      budgetId: incident.id,
+      blockedFor: 'provider-exceeded-reservation',
+      reason: 'the adapter was fixed',
+    });
+    // Only what is blocked is unblocked.
+    expectCode(() => ledger.unblock(incident.id, { principalId: USER, reason: 'again' }), 'conflict');
+
+    // Blocked for holding more than its limit: opening it would admit nothing.
+    const over = create(300);
+    const first = ledger.reserveAtomic(request([over.id], 100, { mode: 'monitored' }));
+    ledger.settleOnce(first.reservation.id, usage(350), { principalId: USER });
+    assert.equal(ledger.getState(over.id).status, 'blocked');
+    assert.throws(
+      () => ledger.unblock(over.id, { principalId: USER, reason: 'go on' }),
+      (error: unknown) =>
+        error instanceof HdpError && error.code === 'conflict' && /raise the limit first/.test(error.message),
+    );
+    assert.equal(ledger.getState(over.id).status, 'blocked');
+    assert.equal(journal.query({ types: ['budget.unblocked'] }).length, 1);
+  });
+
   it('expands within the granted ceiling, and beyond it only with explicit authorization', () => {
     const { ledger } = setup();
     const budget = ledger.createBudget({

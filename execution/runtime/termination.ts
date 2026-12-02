@@ -6,6 +6,7 @@ import {
   type AttemptRecord,
   type Digest,
   digestOfValue,
+  failureLines,
   type PolicyResult,
   type StopReason,
   type VerificationReport,
@@ -64,15 +65,7 @@ export function failureSignature(output: string | undefined): string {
     .join('\n');
 }
 
-/** The lines of a check's output that name a failure, as they were printed, without repeats. */
-export function failureLines(output: string | undefined): string[] {
-  if (!output) return [];
-  return output
-    .split('\n')
-    .filter((line) => /^\s*(✖|✗|×|not ok\b|FAIL\b|FAILED\b|Error\b|\w*Error:|error\b)/.test(line))
-    .map((line) => line.trim())
-    .filter((line, index, all) => all.indexOf(line) === index);
-}
+export { failureLines };
 
 export function decide(
   history: AttemptRecord[],

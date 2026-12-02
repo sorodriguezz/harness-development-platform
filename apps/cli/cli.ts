@@ -366,6 +366,54 @@ const CORE_COMMANDS: Record<string, Command> = {
     render: ((result: { id: string; access: string[] }) =>
       `${result.id}: ${result.access.join(', ')}`) as Command['render'],
   },
+  'repo revoke': {
+    usage: 'hdp repo revoke <repository> --access read,write,index,materialize,publish',
+    summary:
+      'Take back permissions on a repository. Taking read back takes write with it; the grants stay on record as revoked.',
+    options: { access: { type: 'string' } },
+    async run(context) {
+      const harness = await context.harness();
+      const id = required(context.args[0], 'the repository id');
+      const access = accessList(context.values.access, ['read', 'write', 'index', 'materialize', 'publish']);
+      if (access.length === 0) throw new HdpError('usage', 'missing --access');
+      const revoked = harness.revokeRepositoryAccess(id, access);
+      const repository = harness.inspectWorkspace().repositories.find((item) => item.id === id);
+      return { id, revoked: revoked.map((grant) => grant.action).sort(), access: repository?.access ?? [] };
+    },
+    render: ((result: { id: string; revoked: string[]; access: string[] }) =>
+      [
+        result.revoked.length
+          ? `${result.id}: revoked ${result.revoked.join(', ')}`
+          : `${result.id}: nothing to revoke`,
+        `still granted: ${result.access.join(', ') || '(nothing)'}`,
+      ].join('\n')) as Command['render'],
+  },
+  'grant list': {
+    usage: 'hdp grant list [--all]',
+    summary: 'Grants in force in this workspace. --all includes the ones that were revoked.',
+    options: { all: { type: 'boolean' } },
+    run: async (context) => (await context.harness()).grants({ all: context.values.all === true }),
+    render: ((grants: ReturnType<Harness['grants']>) =>
+      table(
+        ['id', 'principal', 'action', 'resource', 'granted by', 'created', 'revoked'],
+        grants.map((grant) => [
+          grant.id,
+          `${grant.principalKind}:${grant.principalId}`,
+          grant.action,
+          grant.resource,
+          grant.grantedBy,
+          grant.createdAt,
+          grant.revokedAt ?? '',
+        ]),
+      )) as Command['render'],
+  },
+  'grant revoke': {
+    usage: 'hdp grant revoke <GRANT-ID>',
+    summary: 'Take back one grant by its id (see `hdp grant list`). It stays on record as revoked.',
+    run: async (context) => (await context.harness()).revokeGrant(required(context.args[0], 'the grant id')),
+    render: ((grant: ReturnType<Harness['revokeGrant']>) =>
+      `revoked ${grant.action} on ${grant.resource} for ${grant.principalKind}:${grant.principalId}`) as Command['render'],
+  },
   'repo discover': {
     usage: 'hdp repo discover [directory]',
     summary: 'List Git repositories under a directory. Nothing is registered and no access is granted.',
@@ -592,6 +640,18 @@ const CORE_COMMANDS: Record<string, Command> = {
         authorizeBeyondCeiling: context.values['authorize-beyond-ceiling'] === true,
       });
     },
+    render: renderBudget as Command['render'],
+  },
+  'budget unblock': {
+    usage: 'hdp budget unblock <TASK> --reason TEXT',
+    summary:
+      'Open a budget that an incident blocked, once a person has looked at it. A budget over its limit is raised first (`hdp budget expand`).',
+    options: { reason: { type: 'string' } },
+    run: async (context) =>
+      (await context.harness()).unblockBudget(
+        required(context.args[0], 'the task id'),
+        required(typeof context.values.reason === 'string' ? context.values.reason : undefined, '--reason'),
+      ),
     render: renderBudget as Command['render'],
   },
   'tokens by-repository': {

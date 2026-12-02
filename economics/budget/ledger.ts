@@ -522,6 +522,40 @@ export class TokenLedger {
     });
   }
 
+  /**
+   * A person lifts a block after looking at what caused it (an incident with the provider,
+   * a limit that was exceeded). The reason is recorded. A budget that still holds more than
+   * its limit is not opened: it would admit nothing, and saying it is open would be false.
+   * Whether the person may do it is decided by the kernel, not here.
+   */
+  unblock(budgetId: Id, context: { principalId: Id; taskId?: Id; reason: string }): BudgetState {
+    if (!context.reason.trim()) throw new HdpError('usage', 'unblocking a budget needs a reason');
+    return immediate(this.#db, () => {
+      const row = this.#mustGetBudget(budgetId);
+      if (row.status !== 'blocked')
+        throw new HdpError('conflict', `budget ${budgetId} is ${row.status}, not blocked`, { budgetId });
+      const state = this.getState(budgetId);
+      const used = state.consumedTokens + state.uncertainTokens + state.reservedTokens;
+      if (used > row.max_tokens)
+        throw new HdpError(
+          'conflict',
+          `budget ${budgetId} holds ${used} tokens against a limit of ${row.max_tokens}: raise the limit first`,
+          { budgetId, usedTokens: used, maxTokens: row.max_tokens },
+        );
+      this.#db
+        .prepare(`UPDATE budgets SET status = 'open', blocked_reason = NULL WHERE id = ?`)
+        .run(budgetId);
+      this.#journal.append({
+        type: 'budget.unblocked',
+        workspaceId: row.workspace_id,
+        principalId: context.principalId,
+        ...(context.taskId ? { taskId: context.taskId } : {}),
+        payload: { budgetId, blockedFor: row.blocked_reason, reason: context.reason.trim() },
+      });
+      return this.getState(budgetId);
+    });
+  }
+
   /** Stops new reservations for a budget, e.g. when its task is cancelled. */
   close(budgetId: Id): void {
     this.#db

@@ -95,3 +95,16 @@ const STOP_WORDS = new Set([
   'tests',
   'spec',
 ]);
+
+/**
+ * The lines of a check's output that name a failure, as they were printed, without repeats.
+ * By the marks that runners of any language use for it; nothing here knows a runner.
+ */
+export function failureLines(output: string | undefined): string[] {
+  if (!output) return [];
+  return output
+    .split('\n')
+    .filter((line) => /^\s*(✖|✗|×|not ok\b|FAIL\b|FAILED\b|Error\b|\w*Error:|error\b)/.test(line))
+    .map((line) => line.trim())
+    .filter((line, index, all) => all.indexOf(line) === index);
+}

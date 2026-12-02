@@ -387,6 +387,19 @@ const harnessConfigSchema = z.looseObject({
     .looseObject({
       /** Paths no agent may change, in every repository. */
       protectedPaths: z.array(z.string().min(1)).default([]),
+      /**
+       * Decisions that the person who produced what is decided on may not take. Empty: one
+       * person may do both, which is all a workspace with a single account can do.
+       */
+      separationOfDuties: z
+        .object({
+          decisions: z
+            .array(z.enum(['delivery', 'change-set', 'skill-promotion', 'harness-promotion']))
+            .default([]),
+          /** Lowest risk of a task from which approving its result needs the second person. */
+          deliveryFromRisk: z.enum(['low', 'medium', 'high', 'critical']).default('low'),
+        })
+        .prefault({}),
     })
     .prefault({}),
   extensions: z
@@ -435,7 +448,7 @@ const IMPLEMENTED: Record<string, '*' | string[]> = {
   metaHarness: ['experiments', 'promotion'],
   packs: '*',
   quality: ['profiles'],
-  governance: ['protectedPaths'],
+  governance: ['protectedPaths', 'separationOfDuties'],
   extensions: ['plugins'],
   context: ['budgetByTier', 'maxSymbols', 'mapTokens', 'maxInlineTokens', 'memory'],
   technology: [

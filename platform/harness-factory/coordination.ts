@@ -62,6 +62,7 @@ import {
 import { repositoryPath } from '../../systems/workspace/index.ts';
 import type { AssuranceUseCases } from './assurance.ts';
 import type { HarnessParts } from './harness.ts';
+import { requireSecondPerson } from './separation.ts';
 
 const SOURCE_EXTENSIONS = new Set([
   '.ts',
@@ -1234,6 +1235,14 @@ export class CoordinationUseCases {
         'conflict',
         `change set ${changeSetId} is ${changeSet.status}, not awaiting approval`,
       );
+    requireSecondPerson(this.#parts.loadedConfig.config, 'change-set', user, [
+      {
+        id: journal
+          .query({ taskId: changeSet.taskId, types: ['changeset.created'] })
+          .find((event) => event.payload.changeSetId === changeSetId)?.principalId,
+        did: 'created the change set',
+      },
+    ]);
     const status = await this.evidenceStatus(changeSetId);
     if (!status.current || status.evidence?.status !== 'passed')
       throw new HdpError(

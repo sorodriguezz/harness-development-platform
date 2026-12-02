@@ -87,6 +87,54 @@ describe('Kernel authorization (works with no agent and no model)', () => {
     );
   });
 
+  it('a grant that was taken back allows nothing, stays on record, and only a user takes it back', () => {
+    const { kernel, journal } = setup();
+    const grant = kernel.grant({
+      grantedBy: user,
+      principalKind: 'user',
+      principalId: 'user:ana',
+      action: 'repository.read',
+      resource: 'repository:core',
+    });
+    assert.equal(kernel.authorize(request()).allowed, true);
+    const agent = { agentId: 'agent:impl', taskId: 'TASK-0001' };
+    assert.throws(
+      () => kernel.revoke({ revokedBy: agent, grantId: grant.id }),
+      (error: unknown) => error instanceof HdpError && error.code === 'authorization-denied',
+    );
+    assert.equal(kernel.authorize(request()).allowed, true);
+
+    const revoked = kernel.revoke({ revokedBy: user, grantId: grant.id });
+    assert.ok(revoked.revokedAt);
+    assert.equal(kernel.authorize(request()).allowed, false);
+    assert.deepEqual(
+      kernel.listGrants().map((item) => [item.id, Boolean(item.revokedAt)]),
+      [[grant.id, true]],
+    );
+    const [event] = journal.query({ types: ['grant.revoked'] });
+    assert.deepEqual(
+      [event?.principalId, event?.payload.grantId, event?.payload.action],
+      ['user:ana', grant.id, 'repository.read'],
+    );
+    // Taking it back twice changes nothing; an unknown grant is not found.
+    assert.equal(kernel.revoke({ revokedBy: user, grantId: grant.id }).revokedAt, revoked.revokedAt);
+    assert.equal(journal.query({ types: ['grant.revoked'] }).length, 1);
+    assert.throws(
+      () => kernel.revoke({ revokedBy: user, grantId: 'nope' }),
+      (error: unknown) => error instanceof HdpError && error.code === 'not-found',
+    );
+    // Granted again, it is a new grant.
+    const again = kernel.grant({
+      grantedBy: user,
+      principalKind: 'user',
+      principalId: 'user:ana',
+      action: 'repository.read',
+      resource: 'repository:core',
+    });
+    assert.notEqual(again.id, grant.id);
+    assert.equal(kernel.authorize(request()).allowed, true);
+  });
+
   it('an agent cannot grant itself anything, expand a budget or change policy (H-001, K-04)', () => {
     const { kernel, journal } = setup();
     const agent = { agentId: 'agent:impl', taskId: 'TASK-0001' };

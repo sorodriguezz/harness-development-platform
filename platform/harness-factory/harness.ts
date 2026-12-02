@@ -6,6 +6,7 @@ import type { RepositoryIndex, WorkingSetManager } from '../../context/index.ts'
 import {
   type ArtifactStore,
   type BudgetState,
+  type CapabilityGrant,
   type ChangeHost,
   type ClassificationInput,
   type Clock,
@@ -463,6 +464,44 @@ export class Harness {
     }
   }
 
+  /**
+   * Takes back permissions on a repository. Reading is what writing stands on: taking
+   * `read` back takes `write` with it; taking `write` back leaves reading as it was.
+   */
+  revokeRepositoryAccess(repositoryId: Id, access: RepositoryAccess | RepositoryAccess[]): CapabilityGrant[] {
+    const { kernel, registry, workspace } = this.#parts;
+    registry.get(workspace.id, repositoryId);
+    const actions = new Set<string>(
+      (Array.isArray(access) ? access : [access]).flatMap((item) =>
+        item === 'read'
+          ? ACCESS_ACTIONS.write
+          : item === 'write'
+            ? ['repository.write']
+            : ACCESS_ACTIONS[item],
+      ),
+    );
+    return kernel
+      .listGrants()
+      .filter(
+        (grant) =>
+          !grant.revokedAt &&
+          grant.principalKind === 'user' &&
+          grant.principalId === this.user &&
+          grant.resource === `repository:${repositoryId}` &&
+          actions.has(grant.action),
+      )
+      .map((grant) => kernel.revoke({ revokedBy: this.#principal, grantId: grant.id }));
+  }
+
+  /** Every grant of the workspace, with the ones taken back when asked for. */
+  grants(options: { all?: boolean } = {}): CapabilityGrant[] {
+    return this.#parts.kernel.listGrants().filter((grant) => options.all || !grant.revokedAt);
+  }
+
+  revokeGrant(grantId: Id): CapabilityGrant {
+    return this.#parts.kernel.revoke({ revokedBy: this.#principal, grantId });
+  }
+
   discoverRepositories(directory: string) {
     const { workspace, registry, kernel } = this.#parts;
     kernel.require({
@@ -866,6 +905,22 @@ export class Harness {
       reason: options.reason,
       beyondCeilingAuthorized: options.authorizeBeyondCeiling ?? false,
     });
+  }
+
+  /**
+   * Opens a budget that an incident blocked, with the reason on record. The same authority
+   * as raising a limit: a person's, never an agent's.
+   */
+  unblockBudget(taskId: Id, reason: string): BudgetState {
+    const { kernel, ledger, workspace } = this.#parts;
+    const task = this.getTask(taskId);
+    kernel.require({
+      principal: this.#principal,
+      action: 'budget.expand',
+      resource: `budget:${task.budgetId}`,
+      context: { workspaceId: workspace.id },
+    });
+    return ledger.unblock(task.budgetId, { principalId: this.user, taskId, reason });
   }
 
   budgetHistory(taskId: Id): ReservationHistoryEntry[] {

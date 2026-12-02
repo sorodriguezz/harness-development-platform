@@ -370,8 +370,19 @@ export class LifecycleUseCases {
    * Support status of the runtimes and direct dependencies of the system. Deprecated,
    * withdrawn, end of life and unknown are different answers and are kept apart.
    */
-  async lifecycleReport() {
-    const { technology, clock } = this.#parts;
+  /**
+   * Support status of what the repositories run on and depend on. With `withinDays`, also
+   * what stops holding in that time while it still holds today: support that ends and
+   * accepted risks that expire, so that somebody acts before and not after.
+   */
+  async lifecycleReport(options: { withinDays?: number } = {}) {
+    const { technology, clock, exceptions, workspace } = this.#parts;
+    const { withinDays } = options;
+    if (withinDays !== undefined && (!Number.isInteger(withinDays) || withinDays < 0))
+      throw new HdpError('usage', 'the period is a whole number of days, e.g. 30');
+    const soon = (days: number | undefined | null): days is number =>
+      withinDays !== undefined && days !== undefined && days !== null && days >= 0 && days <= withinDays;
+    const endingPackages: { package: string; version: string; daysLeft: number; repositories: Id[] }[] = [];
     const { entries, notCovered } = this.#entries();
     const graph = new SharedDependencyGraph(entries, notCovered);
     const now = clock.now();
@@ -400,6 +411,17 @@ export class LifecycleUseCases {
       for (const version of [...new Set(direct.map((use) => use.version as string))].sort(compareVersions)) {
         const lifecycle = await this.#lifecycleOf(`${item.ecosystem}:${item.name}`, version);
         const known = metadata?.find((candidate) => candidate.version === version);
+        const usedBy = [
+          ...new Set(direct.filter((use) => use.version === version).map((use) => use.repositoryId)),
+        ].sort();
+        const left = daysUntilEndOfLife(lifecycle, now);
+        if (soon(left))
+          endingPackages.push({
+            package: `${item.ecosystem}:${item.name}`,
+            version,
+            daysLeft: left,
+            repositories: usedBy,
+          });
         const states = [
           ...(known?.deprecated ? ['deprecated'] : []),
           ...(known?.yanked ? ['withdrawn'] : []),
@@ -419,9 +441,7 @@ export class LifecycleUseCases {
           detail: [known?.deprecated, lifecycle.status !== 'unknown' ? lifecycle.detail : undefined]
             .filter(Boolean)
             .join('; '),
-          repositories: [
-            ...new Set(direct.filter((use) => use.version === version).map((use) => use.repositoryId)),
-          ].sort(),
+          repositories: usedBy,
         });
       }
     }
@@ -430,6 +450,34 @@ export class LifecycleUseCases {
       asOf: now.toISOString(),
       runtimes,
       packages,
+      ...(withinDays === undefined
+        ? {}
+        : {
+            expiring: {
+              withinDays,
+              runtimes: runtimes
+                .filter((item) => soon(item.daysLeft))
+                .map(({ repository, runtime, version, daysLeft }) => ({
+                  repository,
+                  runtime,
+                  version,
+                  daysLeft,
+                })),
+              packages: endingPackages,
+              // An accepted risk that lapses is a version that stops being admitted that day.
+              exceptions: exceptions
+                .list(workspace.id)
+                .filter((exception) => exception.state === 'active')
+                .map((exception) => ({
+                  id: exception.id,
+                  purl: exception.purl,
+                  advisories: exception.advisories,
+                  expiresAt: exception.expiresAt,
+                  daysLeft: Math.floor((Date.parse(exception.expiresAt) - now.getTime()) / 86_400_000),
+                }))
+                .filter((exception) => soon(exception.daysLeft)),
+            },
+          }),
       // Direct dependencies about which neither the registry nor a lifecycle source said anything.
       withoutEvidence,
       notCovered,
@@ -985,7 +1033,10 @@ export class LifecycleUseCases {
       verificationId: report.id,
       changedFiles: [...new Set(changedFiles)].sort(),
       ...(report.candidates[repositoryId]
-        ? { candidateDigest: report.candidates[repositoryId].treeDigest }
+        ? {
+            candidateDigest: report.candidates[repositoryId].treeDigest,
+            profileDigest: report.candidates[repositoryId].profileDigest,
+          }
         : {}),
     };
     if (report.status !== 'passed') {
@@ -1007,21 +1058,36 @@ export class LifecycleUseCases {
 
   /**
    * Whether the evidence of a batch still holds: the branch each candidate was built on has
-   * not moved, and the target is still admitted with evidence that is current now. What no
-   * longer holds becomes `stale` and blocks the batch.
+   * not moved, the quality profile it was verified with is still the approved one, the
+   * recipe that wrote it is still the same, and the target is still admitted with evidence
+   * that is current now. What no longer holds becomes `stale` and blocks the batch.
    */
   async verifyBatch(batchId: Id) {
-    const { workspace, registry, repositoryProvider, admission, user } = this.#parts;
+    const { workspace, registry, repositoryProvider, admission, profiles, user } = this.#parts;
     this.#manage(`batch:${batchId}`);
     let batch = this.batch(batchId);
     const { subject } = batch;
     const stale: { repository: Id; reason: string }[] = [];
+    // The recipe a candidate was written with, as it is on disk now.
+    const recipeNow = subject.recipeId
+      ? this.recipes().find((item) => item.recipe.metadata.id === subject.recipeId)
+      : undefined;
+    const recipeChanged =
+      subject.recipeId && subject.recipeDigest && recipeNow?.digest !== subject.recipeDigest
+        ? `recipe ${subject.recipeId} ${recipeNow ? 'changed' : 'is no longer there'} since the candidate was written with it`
+        : undefined;
     for (const item of batch.items.filter((candidate) => candidate.status === 'verified')) {
       const root = repositoryPath(workspace, registry.get(workspace.id, item.repositoryId));
       let reason: string | undefined;
       const head = existsSync(root) ? await repositoryProvider.head(root) : undefined;
       if (head?.commitOid !== item.baselineCommitOid)
         reason = 'the branch moved since the candidate was built';
+      else if (
+        item.profileDigest &&
+        profiles.get(workspace.id, item.repositoryId)?.digest !== item.profileDigest
+      )
+        reason = 'the approved quality profile changed since the candidate was verified';
+      else if (recipeChanged) reason = recipeChanged;
       else if (subject.ecosystem && subject.name && subject.version) {
         let latest = admission.latest(workspace.id, subject.ecosystem, subject.name, subject.version);
         if (!latest?.valid) {

@@ -388,6 +388,42 @@ describe('approval comes after the checks, and is bound to what was verified', (
       assert.equal((await harness.runs.apply(result.id)).verification.status, 'passed');
     }));
 
+  it('where the workspace asks for a second person, whoever started the run does not approve it', () =>
+    using(
+      { risk: 'high', harnessYaml: 'governance:\n  separationOfDuties:\n    decisions: [delivery]\n' },
+      async ({ run, harness, taskId, root, env, provider }) => {
+        const result = await run();
+        assert.equal(result.status, 'awaiting_approval');
+        await assert.rejects(
+          harness.runs.approve(result.id),
+          (error: unknown) =>
+            error instanceof HdpError &&
+            error.code === 'governance-rejected' &&
+            error.message ===
+              `approving the result of a run needs a second person: ${harness.user} created the task and started the run`,
+        );
+        assert.equal(harness.runs.get(result.id).status, 'awaiting_approval');
+        assert.deepEqual(harness.audit({ taskId, types: ['approval.decided'] }), []);
+
+        // Another person, on the same state, approves it; the approval says who.
+        harness.close();
+        const reviewer = await createHarness({
+          cwd: root,
+          env,
+          providers: [provider],
+          userId: 'user:reviewer',
+        });
+        try {
+          const approved = await reviewer.runs.approve(result.id);
+          assert.deepEqual([approved.status, approved.approval?.decidedBy], ['completed', 'user:reviewer']);
+          const [decided] = reviewer.audit({ taskId, types: ['approval.decided'] });
+          assert.equal(decided?.principalId, 'user:reviewer');
+        } finally {
+          reviewer.close();
+        }
+      },
+    ));
+
   it('refuses to approve a candidate that changed after it was verified (H-015)', () =>
     using({ risk: 'high' }, async ({ run, harness }) => {
       const result = await run();

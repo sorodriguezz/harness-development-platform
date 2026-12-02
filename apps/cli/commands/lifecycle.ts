@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse } from 'yaml';
-import type { BatchChange } from '../../../core/contracts/index.ts';
+import { type BatchChange, HdpError } from '../../../core/contracts/index.ts';
 import {
   type AdvisoryStatement,
   type Harness,
@@ -279,10 +279,19 @@ export const lifecycleCommands: Record<string, Command> = {
           : 0) as Command['exitCode'],
   },
   'lifecycle report': {
-    usage: 'hdp lifecycle report',
+    usage: 'hdp lifecycle report [--within 30d]',
     summary:
-      'Support status of runtimes and direct dependencies: end of life, deprecated, withdrawn, unknown.',
-    run: async (context) => (await context.harness()).lifecycle.lifecycleReport(),
+      'Support status of runtimes and direct dependencies: end of life, deprecated, withdrawn, unknown. --within lists what stops holding in that many days: support that ends and exceptions that expire.',
+    options: { within: { type: 'string' } },
+    run: async (context) => {
+      const within = text(context.values.within);
+      const days = within === undefined ? undefined : /^(\d+)d?$/.exec(within.trim())?.[1];
+      if (within !== undefined && days === undefined)
+        throw new HdpError('usage', '--within takes a number of days, e.g. 30d');
+      return (await context.harness()).lifecycle.lifecycleReport(
+        days === undefined ? {} : { withinDays: Number(days) },
+      );
+    },
     render: ((result: Result<'lifecycleReport'>) =>
       [
         `as of ${result.asOf.slice(0, 10)} · mode: ${result.mode}`,
@@ -310,6 +319,32 @@ export const lifecycleCommands: Record<string, Command> = {
           ]),
         ),
         `direct dependencies without any evidence: ${result.withoutEvidence}`,
+        ...(result.expiring
+          ? [
+              '',
+              `stops holding within ${result.expiring.withinDays} day(s):`,
+              ...[
+                ...result.expiring.runtimes.map(
+                  (item) =>
+                    `  ${item.repository}: ${item.runtime} ${item.version} reaches end of life in ${item.daysLeft} day(s)`,
+                ),
+                ...result.expiring.packages.map(
+                  (item) =>
+                    `  ${item.package}@${item.version} reaches end of life in ${item.daysLeft} day(s) (${item.repositories.join(', ')})`,
+                ),
+                ...result.expiring.exceptions.map(
+                  (item) =>
+                    `  exception ${item.id} for ${item.purl} expires in ${item.daysLeft} day(s): ${item.advisories.join(', ')}`,
+                ),
+              ],
+              ...(result.expiring.runtimes.length +
+                result.expiring.packages.length +
+                result.expiring.exceptions.length ===
+              0
+                ? ['  nothing']
+                : []),
+            ]
+          : []),
       ].join('\n')) as Command['render'],
   },
   'provenance verify': {

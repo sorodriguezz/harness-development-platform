@@ -54,6 +54,7 @@ import type { ExtensionsUseCases } from './extensions.ts';
 import type { CreateTaskInput, HarnessParts } from './harness.ts';
 import { type LearningUseCases, mandatoryNotPassed, NOT_A_MEASUREMENT } from './learning.ts';
 import type { RunsUseCases } from './runs.ts';
+import { requireSecondPerson } from './separation.ts';
 import { EXPERIMENT_BUDGET } from './skill-router.ts';
 
 export interface MetaDeps {
@@ -752,6 +753,10 @@ export class MetaUseCases {
         },
       );
     const result = experiments.result(workspace.id, experiment.resultId);
+    requireSecondPerson(this.#parts.loadedConfig.config, 'harness-promotion', user, [
+      { id: experiment.createdBy, did: 'wrote the candidate' },
+      { id: result.createdBy, did: 'measured it' },
+    ]);
     const problems = this.#staleness(experiment, result);
     if (problems.length > 0)
       throw new HdpError(

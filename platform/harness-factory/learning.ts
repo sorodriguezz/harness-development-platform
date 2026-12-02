@@ -56,6 +56,7 @@ import type { AssuranceUseCases } from './assurance.ts';
 import type { ExtensionsUseCases } from './extensions.ts';
 import type { CreateTaskInput, HarnessParts, InferInput } from './harness.ts';
 import type { RunsUseCases } from './runs.ts';
+import { requireSecondPerson } from './separation.ts';
 import {
   LEARNING_BUDGET,
   learningTask,
@@ -1192,6 +1193,10 @@ export class LearningUseCases {
         },
       );
     const evaluation = this.evaluation(candidate.evaluationId);
+    requireSecondPerson(this.#parts.loadedConfig.config, 'skill-promotion', this.#parts.user, [
+      { id: candidate.createdBy, did: 'had the candidate written' },
+      { id: evaluation.createdBy, did: 'ran its evaluation' },
+    ]);
     const skill = this.#workspaceSkill(candidate.skillId);
     const problems = this.#staleness(evaluation, candidate, skill);
     if (problems.length > 0)

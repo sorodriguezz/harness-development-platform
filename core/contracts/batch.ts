@@ -28,6 +28,8 @@ export interface BatchItem {
   baselineCommitOid?: string;
   /** Tree the verification evidence is about. */
   candidateDigest?: Digest;
+  /** Approved quality profile the candidate was verified with. */
+  profileDigest?: Digest;
   patchRef?: Digest;
   changedFiles?: string[];
   /** Why it failed, was skipped or went stale. */

@@ -26,6 +26,7 @@ import type {
   VerificationReport,
   VerificationStatus,
 } from '../../core/contracts/index.ts';
+import { failureLines } from '../../core/contracts/index.ts';
 import { compareOracle, computeOracle, matchesAny, type Oracle } from '../specifications/index.ts';
 import type { BaselineKey } from './evidence.ts';
 import { applyMutant, findMutants } from './mutation.ts';
@@ -641,8 +642,26 @@ function metricOf(pattern: RegExp, run: SandboxResult): number | undefined {
   return Number.isFinite(value) ? value : undefined;
 }
 
+/** Failures named above the end of a long output that are kept with it, at most. */
+const NAMED_FAILURES = 20;
+
+/**
+ * The end of what a check printed. When the output is longer than that, the lines that name
+ * a failure further up are kept first: which tests failed matters more than how it ended.
+ */
 function tail(run: SandboxResult, lines = 40): string {
-  return `${run.stdout}\n${run.stderr}`.trim().split('\n').slice(-lines).join('\n');
+  const all = `${run.stdout}\n${run.stderr}`.trim().split('\n');
+  const end = all.slice(-lines);
+  if (all.length <= lines) return end.join('\n');
+  const shown = new Set(end.map((line) => line.trim()));
+  const named = failureLines(all.slice(0, -lines).join('\n')).filter((line) => !shown.has(line));
+  if (named.length === 0) return end.join('\n');
+  return [
+    ...named.slice(0, NAMED_FAILURES),
+    ...(named.length > NAMED_FAILURES ? [`… and ${named.length - NAMED_FAILURES} more failure(s)`] : []),
+    '…',
+    ...end,
+  ].join('\n');
 }
 
 let findingSequence = 0;

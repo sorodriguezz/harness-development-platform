@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { stringify } from 'yaml';
+import { parse, stringify } from 'yaml';
 import { HdpError } from '../../core/contracts/index.ts';
 import {
   ADVISORY,
@@ -637,6 +637,51 @@ describe('MVP 10 — a vulnerable or unsupported version is rejected by policy',
       assert.equal(provider.calls, 0);
     }));
 
+  it('says ahead of time what stops holding: support that ends and exceptions that expire', () =>
+    using({}, async (workspace) => {
+      const { harness } = workspace;
+      harness.lifecycle.approveException({
+        package: { ...LIMITER, version: '2.8.4' },
+        advisories: [ADVISORY.id],
+        reason: REASON,
+        expiresAt: '2026-12-11T12:00:00.000Z',
+      });
+      // Not asked for, not computed.
+      assert.equal('expiring' in (await harness.lifecycle.lifecycleReport()), false);
+
+      const month = (await harness.lifecycle.lifecycleReport({ withinDays: 30 })).expiring;
+      assert.deepEqual(
+        [month?.runtimes, month?.exceptions.map((item) => [item.id, item.purl, item.daysLeft])],
+        [[], [['EXC-0001', 'pkg:npm/rate-limiter@2.8.4', 10]]],
+      );
+      // Further ahead, every repository on the runtime whose support ends in 515 days is
+      // listed; the one whose runtime already ended is not something that is about to.
+      const far = (await harness.lifecycle.lifecycleReport({ withinDays: 600 })).expiring;
+      assert.deepEqual(
+        far?.runtimes.map((item) => [item.repository, item.daysLeft]),
+        ['billing', 'gateway', 'orders', 'reports', 'tooling', 'unlocked'].map((id) => [id, 515]),
+      );
+      assert.equal(
+        far?.runtimes.some((item) => item.repository === 'legacy'),
+        false,
+      );
+      assert.equal(
+        far?.packages.some((item) => item.package === 'npm:old-framework' && item.version === '1.4.0'),
+        false,
+      );
+      const week = (await harness.lifecycle.lifecycleReport({ withinDays: 7 })).expiring;
+      assert.deepEqual([week?.runtimes, week?.exceptions], [[], []]);
+      await assert.rejects(harness.lifecycle.lifecycleReport({ withinDays: -1 }), rejects('usage'));
+
+      workspace.close();
+      // The command line runs on the clock of the machine: only what does not depend on
+      // today's date is asserted here.
+      const cli = await workspace.hdp(['lifecycle', 'report', '--within', '30d']);
+      assert.equal(cli.code, 0, cli.stderr);
+      assert.match(cli.stdout, /stops holding within 30 day\(s\):\n {2}\S/);
+      assert.equal((await workspace.hdp(['lifecycle', 'report', '--within', 'soon'])).code, 2);
+    }));
+
   it('the requirement is a policy: the system may turn it off, and the version is still not called supported', () =>
     using({ technology: { policy: { requireSupportedVersions: false } } }, async ({ harness }) => {
       const old = await harness.technology.evaluateDependency(
@@ -1034,6 +1079,51 @@ describe('MVP 10 — nothing is merged or deployed by default', () => {
         'billing',
         'gateway',
       ]);
+    }));
+
+  it('evidence stops holding when the quality profile it was verified with is no longer the approved one', () =>
+    using({}, async (workspace) => {
+      const { harness, plan } = await verified(workspace);
+      // A person adds a check to the profile of one repository and approves it. Nothing is
+      // committed: the branch has not moved.
+      const profile = parse(workspace.read('billing', '.harness/quality.yaml')) as { checks: unknown[] };
+      profile.checks.push({ id: 'licenses', gate: 'G2', command: 'node -e ""', provides: ['licenses'] });
+      workspace.write('billing', '.harness/quality.yaml', stringify(profile));
+      harness.assurance.approveProfile('billing');
+
+      const check = await harness.lifecycle.verifyBatch(plan.id);
+      assert.deepEqual(
+        [check.current, check.stale],
+        [
+          false,
+          [
+            {
+              repository: 'billing',
+              reason: 'the approved quality profile changed since the candidate was verified',
+            },
+          ],
+        ],
+      );
+      await assert.rejects(harness.lifecycle.deliver(plan.id), rejects('conflict', /is blocked/));
+    }));
+
+  it('evidence stops holding when the recipe that wrote the candidates is changed or removed', () =>
+    using({}, async (workspace) => {
+      const { harness, plan } = await verified(workspace);
+      assert.equal(plan.recipe, RECIPE.metadata.id);
+      workspace.workspaceFile(
+        '.harness/recipes/rate-limiter.yaml',
+        stringify({ ...RECIPE, metadata: { ...RECIPE.metadata, description: 'Rewritten after the fact.' } }),
+      );
+      const check = await harness.lifecycle.verifyBatch(plan.id);
+      assert.deepEqual(
+        check.stale.map((item) => [item.repository, item.reason]),
+        ['orders', 'billing', 'gateway'].map((id) => [
+          id,
+          'recipe rate-limiter-create changed since the candidate was written with it',
+        ]),
+      );
+      await assert.rejects(harness.lifecycle.deliver(plan.id), rejects('conflict', /is blocked/));
     }));
 
   it('a target that stopped being acceptable after verification is not delivered', () =>
