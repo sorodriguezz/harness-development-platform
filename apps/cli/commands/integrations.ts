@@ -1,5 +1,7 @@
 // Commands that let the coding agent a person already uses work with HDP.
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { HdpError } from '../../../core/contracts/index.ts';
 import {
   guardShellCommand,
   INTEGRATION_AGENTS,
@@ -49,7 +51,7 @@ export const integrationCommands: Record<string, Command> = {
     usage: `hdp integrate [${INTEGRATION_AGENTS.join('|')}] [--remove] [--ask]`,
     summary:
       'Let the coding agent you already use work with HDP in this workspace: an MCP server with the tools to open, verify and delegate tasks, and a few lines in its instruction file. Without an agent, show what is integrated.',
-    options: { remove: { type: 'boolean' }, ask: { type: 'boolean' } },
+    options: { remove: { type: 'boolean' }, ask: { type: 'boolean' }, register: { type: 'boolean' } },
     async run(context) {
       const { integrations } = await context.harness();
       const agent = oneOf<IntegrationAgent>(context.args[0], INTEGRATION_AGENTS, 'agent');
@@ -59,10 +61,27 @@ export const integrationCommands: Record<string, Command> = {
         : integrations.configure(agent, {
             command: HDP_COMMAND,
             ask: context.values.ask === true,
+            register: context.values.register === true,
             personOnly: personOnlyCommands(context),
           });
     },
     render: renderIntegration as Command['render'],
+  },
+  agy: {
+    usage: 'hdp agy "what you want"',
+    summary:
+      "Run agy once, without a person at the keyboard, with the tools of this project's HDP server allowed for that run only. agy -p cannot ask, and would refuse them.",
+    async run(context) {
+      const prompt = context.args.join(' ').trim();
+      if (!prompt) throw new HdpError('usage', 'say what you want: hdp agy "fix the failing test"');
+      const { integrations } = await context.harness();
+      const { command, args } = integrations.agyHeadless(prompt);
+      const child = spawn(command, args, { cwd: context.cwd, stdio: 'inherit' });
+      process.exitCode = await new Promise<number>((resolve) =>
+        child.on('close', (code) => resolve(code ?? 1)),
+      );
+      return undefined;
+    },
   },
   'hook guard': {
     usage: 'hdp hook guard   (reads a PreToolUse event of an agent on stdin)',

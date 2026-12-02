@@ -535,6 +535,7 @@ mkdir -p "$(dirname "$file")"
 case "$1 $2" in
   "mcp add") shift 2; while [ "$1" = "-e" ]; do shift 2; done; name="$1"
     "$NODE" -e 'const f=process.argv[1],n=process.argv[2];const d=JSON.parse(require("fs").readFileSync(f));d.mcpServers[n]={command:"x"};require("fs").writeFileSync(f,JSON.stringify(d))' "$file" "$name";;
+  "-p "*) printf '%s\\n' "$@";;
   "mcp remove")
     "$NODE" -e 'const f=process.argv[1],n=process.argv[2];const d=JSON.parse(require("fs").readFileSync(f));delete d.mcpServers[n];require("fs").writeFileSync(f,JSON.stringify(d))' "$file" "$3";;
 esac
@@ -577,9 +578,38 @@ esac
     }
   }
 
+  it('does not write in the configuration of the person unless asked, and says what to run', () =>
+    withAgy(async ({ hdp, servers }) => {
+      const result = await hdp('integrate', 'agy');
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(servers(), []);
+      const note = result.json.notes.find((item: string) => /agy mcp add/.test(item));
+      assert.match(note, /did not write there/);
+      assert.match(note, /-- '.*main\.ts' 'mcp' 'serve'|-- .*mcp/);
+      assert.ok(result.json.notes.some((item: string) => /web search tool/.test(item)));
+      // Not registered: there is nothing for the one-shot launcher to allow.
+      const launched = await hdp('agy', 'fix it');
+      assert.notEqual(launched.code, 0);
+      assert.match(`${launched.stderr}${launched.stdout}`, /--register/);
+      // Asked, it registers; asked to launch, it allows that server's tools for the run only.
+      assert.equal((await hdp('integrate', 'agy', '--register')).code, 0);
+      assert.equal(servers().length, 1);
+    }));
+
+  it('launches agy once with the tools of this project allowed for that run only', () =>
+    withAgy(async ({ root, env, servers }) => {
+      await runCli(['integrate', 'agy', '--register'], { cwd: root, env });
+      const result = await runCli(['agy', 'fix', 'the', 'test'], { cwd: root, env });
+      assert.equal(result.code, 0, result.stderr);
+      const lines = result.stdout.split('\n');
+      assert.equal(lines[lines.indexOf('-p') + 1], 'fix the test');
+      const settings = JSON.parse(lines[lines.indexOf('--settings') + 1] as string);
+      assert.deepEqual(settings, { permissions: { allow: [`mcp(${servers()[0]}/*)`] } });
+    }));
+
   it('writes the hooks of the project, registers the server with agy, and takes both out', () =>
     withAgy(async ({ read, hdp, status, servers }) => {
-      const result = await hdp('integrate', 'agy');
+      const result = await hdp('integrate', 'agy', '--register');
       assert.equal(result.code, 0, result.stderr);
       assert.deepEqual(result.changes, {
         '.agents/hooks.json': 'created',
@@ -594,7 +624,7 @@ esac
       assert.match(servers()[0] as string, /^hdp-app-[0-9a-f]{6}$/);
       assert.deepEqual(await status(), ['?? AGENTS.md']);
       // It says where the server lives: the configuration of the person, not the project.
-      assert.ok(result.json.notes.some((note: string) => /agy mcp add/.test(note)));
+      assert.ok(result.json.notes.some((note: string) => /Registered the MCP server/.test(note)));
 
       const listed = await hdp('integrate');
       const row = listed.json.find((item: { agent: string }) => item.agent === 'agy');

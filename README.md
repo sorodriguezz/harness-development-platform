@@ -416,9 +416,10 @@ Con `hdp init --agent opencode --model proveedor/modelo` se integra también Ope
 se nombra porque el que trae por defecto puede estar vetado por la cuenta (`opencode models`
 lista los disponibles).
 Gemini se usa con Antigravity (`agy`): `hdp init --agent agy` deja el proyecto listo. Como `agy`
-guarda sus servidores MCP en tu configuración y no en el proyecto, HDP ejecuta `agy mcp add` por
-ti al integrar (y `agy mcp remove` con `--remove`); los hooks de la carpeta solo corren si confías
-en ella.
+guarda sus servidores MCP en tu configuración y no en el proyecto, HDP solo imprime el comando
+`agy mcp add` y lo ejecuta si pasas `--register` (`--remove` quita el que registró). Para una
+tarea sin nadie en el teclado, `hdp agy "texto"` lanza `agy -p` con las herramientas de HDP
+permitidas solo para esa ejecución. Los hooks de la carpeta solo corren si confías en ella.
 En todas las integraciones se rechaza que el agente escriba comandos `hdp` que son tuyos
 (`approve`, `apply`, `quality approve`, `budget expand`…): con un hook en Claude Code, Codex y agy, y
 con reglas de permiso de `opencode.json` en OpenCode. Claude Code, Codex y agy llevan además un hook de

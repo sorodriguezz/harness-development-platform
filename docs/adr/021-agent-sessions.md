@@ -79,8 +79,10 @@ Dos hechos condicionan el diseño:
    - **agy** (Antigravity) usa `.agents/hooks.json`: un hook nombrado `hdp` con `PreToolUse`
      sobre `run_command` y `Stop`. Entiende el evento de agy (`toolCall`) y responde con su
      contrato (`decision: deny|continue`). Su servidor MCP no puede ir en el proyecto: `agy`
-     solo lo lee de la configuración de la persona, así que `hdp integrate agy` ejecuta
-     `agy mcp add` con un nombre por carpeta y `--remove` ejecuta `agy mcp remove`.
+     solo lo lee de la configuración de la persona, así que `hdp integrate agy` imprime
+     el `agy mcp add` con un nombre por carpeta y solo lo ejecuta con `--register`
+     (`--remove` ejecuta `agy mcp remove` del que registró). `hdp agy "texto"` lanza `agy -p`
+     con las herramientas de ese servidor permitidas solo para esa ejecución.
    - **OpenCode** no usa hook: su `opencode.json` lleva reglas `permission.bash` con
      `deny` (`*hdp approve*`, `*main.ts quality approve*`…), generadas desde el registro de
      comandos del CLI para que no haya una lista paralela que se desactualice. Las reglas

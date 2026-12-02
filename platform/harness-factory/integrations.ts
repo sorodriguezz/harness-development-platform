@@ -54,6 +54,8 @@ export interface IntegrateOptions {
    * hook, gets them refused.
    */
   personOnly?: string[];
+  /** agy keeps its MCP servers in the configuration of the person: only with this does HDP write there. */
+  register?: boolean;
 }
 
 export interface FileChange {
@@ -176,6 +178,10 @@ export class IntegrationUseCases {
       next.push(
         `${agent} needs a model for HDP to run tasks with it: set agents.models.${providers.default}.default and agents.models.${providers.runs}.default to provider/model (see \`${COMMANDS[agent]} models\`), or run \`hdp init --agent ${agent} --model provider/model\` on a workspace without harness.yaml`,
       );
+    if (agent === 'agy')
+      next.push(
+        'agy keeps its MCP servers in your own configuration: run `hdp integrate agy --register` (or the `agy mcp add` command it prints) so agy can use HDP. Its agent can also send the text of its web searches to the web; no permission rule can deny that tool',
+      );
     next.push(`start \`${COMMANDS[agent]}\` in this directory`);
     return { agent, config, profiles, integration, next };
   }
@@ -288,6 +294,39 @@ export class IntegrationUseCases {
     return out.ok
       ? `Removed the MCP server \`${name}\` from agy.`
       : `Could not remove the MCP server from agy (${out.output.slice(0, 200)}). Run: agy mcp remove ${name}`;
+  }
+
+  #agyAddCommand(command: string[], environment: Record<string, string>): string {
+    const quote = (part: string) => `'${part.replaceAll("'", "'\\''")}'`;
+    const flags = Object.entries(environment).flatMap(([key, value]) => ['-e', quote(`${key}=${value}`)]);
+    return [
+      'agy mcp add',
+      ...flags,
+      agyServerName(this.#root),
+      '--',
+      ...[...command, '--cwd', this.#root].map(quote),
+    ].join(' ');
+  }
+
+  /**
+   * What starts `agy` for one prompt without a person at the keyboard: the tools of this
+   * project's HDP server allowed for that run only, which `agy -p` cannot ask about.
+   */
+  agyHeadless(prompt: string): { command: string; args: string[] } {
+    this.#authorize('agy');
+    if (!this.#agyRegistered())
+      throw new HdpError('not-found', 'the MCP server of this project is not registered in agy', {
+        suggestedAction: 'run `hdp integrate agy --register`',
+      });
+    return {
+      command: 'agy',
+      args: [
+        '-p',
+        prompt,
+        '--settings',
+        JSON.stringify({ permissions: { allow: [`mcp(${agyServerName(this.#root)}/*)`] } }),
+      ],
+    };
   }
 
   /** `agy` keeps its servers in the configuration of the person: its own command writes there. */
@@ -458,7 +497,18 @@ export class IntegrationUseCases {
       );
 
     const files = planned.map(([path, content]) => this.#write(path, content));
-    if (agent === 'agy') notes.push(this.#agyRegister(command, environment));
+    if (agent === 'agy') {
+      notes.push(
+        options.register
+          ? this.#agyRegister(command, environment)
+          : this.#agyRegistered()
+            ? `The MCP server \`${agyServerName(this.#root)}\` is already in your agy. It was not touched; \`--register\` brings it up to date.`
+            : `agy keeps its MCP servers in your own configuration, so HDP did not write there. Register this one with: ${this.#agyAddCommand(command, environment)}   (or run \`hdp integrate agy --register\`).`,
+      );
+      notes.push(
+        'agy has a web search tool that no permission rule can deny: even without a shell, its agent can send the text of its own queries to the web.',
+      );
+    }
     if (files.some((file) => file.path === instructions && file.change !== 'unchanged'))
       notes.push(
         `Commit ${instructions}: a file that is not committed counts as part of the change of the next task.`,

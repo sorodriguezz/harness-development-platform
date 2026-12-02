@@ -253,7 +253,12 @@ const CORE_COMMANDS: Record<string, Command> = {
       'hdp init [--access none|read|write] [--agent claude-code|codex|opencode] [--model provider/model]',
     summary:
       'Resolve the workspace of the current directory; inside a lone repository, infer it without a manifest. With --agent, also leave it ready for that CLI: harness.yaml, a proposed quality profile and the integration.',
-    options: { access: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' } },
+    options: {
+      access: { type: 'string' },
+      agent: { type: 'string' },
+      model: { type: 'string' },
+      register: { type: 'boolean' },
+    },
     async run(context) {
       const harness = await context.harness();
       const agent = oneOf<IntegrationAgent>(context.values.agent, INTEGRATION_AGENTS, 'agent');
@@ -270,6 +275,7 @@ const CORE_COMMANDS: Record<string, Command> = {
         setup: harness.integrations.setup(agent, {
           command: HDP_COMMAND,
           personOnly: personOnlyCommands(context),
+          register: context.values.register === true,
           ...(typeof context.values.model === 'string' ? { model: context.values.model } : {}),
         }),
       };
