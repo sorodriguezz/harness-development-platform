@@ -24,7 +24,7 @@ import {
   skillFiles,
   under,
 } from '../support/extension-workspace.ts';
-import { cleanup, tempDir } from '../support/workspace.ts';
+import { cleanup, DEFAULT_ISOLATION, PROCESS_SANDBOX, tempDir } from '../support/workspace.ts';
 
 const FAKE_CLI = fileURLToPath(new URL('../support/fake-company-cli.ts', import.meta.url));
 
@@ -591,7 +591,7 @@ describe('an analyzer is replaced through the SPI by an isolated plugin', () => 
     'an arbitrary executable is refused without a real sandbox, and runs only with recorded trust',
     { skip: !hasPython },
     () =>
-      using('scheduling', { files }, async (project) => {
+      using('scheduling', { files: { ...files, 'harness.yaml': PROCESS_SANDBOX } }, async (project) => {
         project.close();
         const { hdp } = project;
         const added = await hdp(['plugin', 'add', PYTHON_AST, '--json']);
@@ -626,11 +626,32 @@ describe('an analyzer is replaced through the SPI by an isolated plugin', () => 
       }),
   );
 
+  it(
+    'where the operating system confines it, an arbitrary executable runs without anybody trusting it',
+    { skip: !hasPython || DEFAULT_ISOLATION !== 'os-sandbox' },
+    () =>
+      using('scheduling', { files }, async (project) => {
+        project.close();
+        const { hdp } = project;
+        assert.equal((await hdp(['plugin', 'add', PYTHON_AST, '--json'])).json.isolation, 'os-sandbox');
+        const enabled = await hdp(['plugin', 'enable', 'examples/python-ast', '--json']);
+        assert.deepEqual(
+          [enabled.code, enabled.json.state, enabled.json.isolation, enabled.json.trusted],
+          [0, 'enabled', 'os-sandbox', false],
+        );
+        await project.open();
+        assert.equal(await kindOf(project, 'Report.render'), 'method');
+        const [event] = project.harness.audit({ types: ['extension.enabled'] });
+        assert.deepEqual([event?.payload.trusted, event?.payload.isolation], [false, 'os-sandbox']);
+      }),
+  );
+
   it('reviewing a plugin shows what it is, what it asks for and what its text reaches for', () =>
     using(
       'scheduling',
       {
         files: {
+          'harness.yaml': PROCESS_SANDBOX,
           'plugins/reaching/plugin.yaml': stringify({
             apiVersion: 'hdp.io/v1',
             kind: 'HarnessPlugin',

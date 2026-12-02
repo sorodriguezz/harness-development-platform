@@ -114,12 +114,19 @@ const harnessConfigSchema = z.looseObject({
         .looseObject({
           /**
            * `process`: minimal environment and process group, not a security boundary.
+           * `os`: confined by the operating system: no network, writes only in the copy, the
+           * home of the user hidden. macOS only.
            * `container`: no network, read-only root, unprivileged user. Needs a local image.
+           * `auto`: the strongest of the three that this machine can run right now.
            */
-          mode: z.enum(['process', 'container']).default('process'),
+          mode: z.enum(['auto', 'process', 'os', 'container']).default('auto'),
           image: z.string().optional(),
           memory: z.string().default('1g'),
           cpus: z.string().default('2'),
+          /** `os` mode: let a check open and reach ports of this machine (a test server). */
+          allowLoopback: z.boolean().default(false),
+          /** `os` mode: more places a check may read, e.g. the cache of a build tool. */
+          readable: z.array(z.string()).default([]),
         })
         .refine(
           (sandbox) => sandbox.mode !== 'container' || sandbox.image,

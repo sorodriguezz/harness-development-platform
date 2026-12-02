@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { z } from 'zod';
 import {
@@ -16,6 +16,7 @@ import {
   type Digest,
   EXTENSION_API_VERSION,
   HdpError,
+  type ProcessConfinement,
   type RepositoryAnalyzer,
   type Sandbox,
   type SourceFile,
@@ -46,7 +47,7 @@ export interface LoadedPlugin {
   integrity: Digest;
 }
 
-export type PluginIsolation = 'node-permission-process' | 'container' | 'trusted-process';
+export type PluginIsolation = 'node-permission-process' | 'os-sandbox' | 'container' | 'trusted-process';
 
 /** Reads and validates a plugin directory. Nothing in it is executed. */
 export function loadPlugin(dir: string): LoadedPlugin {
@@ -99,16 +100,19 @@ export function findPluginDirs(root: string): string[] {
 export class ExtensionHost {
   readonly #sandbox: Sandbox;
   readonly #limits: PluginLimits;
+  readonly #confinement: ProcessConfinement | undefined;
 
-  constructor(deps: { sandbox: Sandbox; limits: PluginLimits }) {
+  constructor(deps: { sandbox: Sandbox; limits: PluginLimits; confinement?: ProcessConfinement }) {
     this.#sandbox = deps.sandbox;
     this.#limits = deps.limits;
+    this.#confinement = deps.confinement;
   }
 
   /** How a plugin would be isolated here, or undefined when it may not run without trust. */
   isolationOf(plugin: LoadedPlugin, trusted: boolean): PluginIsolation | undefined {
     if (plugin.manifest.runtime.type === 'node') return 'node-permission-process';
-    if (this.#sandbox.isolation === 'container') return 'container';
+    // An arbitrary executable runs where the sandbox is a boundary it cannot leave by itself.
+    if (this.#sandbox.isolation !== 'process') return this.#sandbox.isolation;
     return trusted ? 'trusted-process' : undefined;
   }
 
@@ -126,7 +130,7 @@ export class ExtensionHost {
     if (!isolation) {
       throw new HdpError(
         'governance-rejected',
-        `plugin ${plugin.id} is an arbitrary executable and the sandbox is not a security boundary; it runs only in container mode or after being enabled as trusted`,
+        `plugin ${plugin.id} is an arbitrary executable and the sandbox is not a security boundary; it runs only where the operating system or a container confines it, or after being enabled as trusted`,
       );
     }
     const request: PluginRequest = { protocol: PLUGIN_PROTOCOL, id: randomUUID(), method, params };
@@ -167,15 +171,26 @@ export class ExtensionHost {
     const cwd = await mkdtemp(join(tmpdir(), 'hdp-plugin-'));
     try {
       return await new Promise((done) => {
-        const child = spawn(
-          process.execPath,
-          [
+        const node = {
+          executable: process.execPath,
+          args: [
             '--permission',
             `--allow-fs-read=${plugin.dir}`,
             `--max-old-space-size=${this.#limits.memoryMb}`,
             '--no-warnings',
             join(plugin.dir, entry),
           ],
+        };
+        // Where the operating system can confine it too, it does: the permission model of
+        // Node is not a boundary against hostile code by itself.
+        const { executable, args } =
+          this.#confinement?.wrap(node, {
+            writable: [cwd],
+            readable: [plugin.dir, dirname(dirname(process.execPath))],
+          }) ?? node;
+        const child = spawn(
+          executable,
+          args,
           // No environment: there is nothing of the host for the plugin to read.
           { cwd, env: {}, stdio: ['pipe', 'pipe', 'pipe'] },
         );

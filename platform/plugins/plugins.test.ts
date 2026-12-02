@@ -14,7 +14,12 @@ import {
   type Sandbox,
 } from '../../core/contracts/index.ts';
 import { openDatabase } from '../../core/state/index.ts';
-import { ProcessSandbox } from '../../execution/sandbox/index.ts';
+import {
+  ProcessSandbox,
+  SeatbeltConfinement,
+  SeatbeltSandbox,
+  seatbeltAvailable,
+} from '../../execution/sandbox/index.ts';
 import { analyzeResultSchema, analyzerConformance } from '../plugin-sdk/index.ts';
 import { ExtensionHost, ExtensionRegistry, loadPlugin, PluginAnalyzer, PluginStore } from './index.ts';
 
@@ -23,6 +28,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'hdp-plugins-'));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const LIMITS = { timeoutMs: 5_000, memoryMb: 128, maxOutputBytes: 1024 * 1024 };
+const osSandbox = await seatbeltAvailable();
 const host = (limits: Partial<typeof LIMITS> = {}, sandbox: Sandbox = new ProcessSandbox()) =>
   new ExtensionHost({ sandbox, limits: { ...LIMITS, ...limits } });
 
@@ -228,6 +234,28 @@ describe('extension host: a Node plugin', () => {
     );
   });
 
+  it('answers the same when the operating system confines it as well', {
+    skip: !osSandbox.ok,
+  }, async () => {
+    const confined = new ExtensionHost({
+      sandbox: new ProcessSandbox(),
+      limits: LIMITS,
+      confinement: new SeatbeltConfinement(),
+    });
+    await confined.describe(example);
+    const plugin = new PluginAnalyzer({
+      host: confined,
+      plugin: example,
+      provided: { id: 'ts-outline', extensions: ['.ts'] },
+      trusted: false,
+    });
+    const [analyzed] = await plugin.analyze([{ file: 'src/a.ts', source: 'export const LIMIT = 3;\n' }]);
+    assert.deepEqual(
+      analyzed?.symbols.map((symbol) => symbol.name),
+      ['LIMIT'],
+    );
+  });
+
   it('cannot read outside its directory, write, start a process, open a connection or see the host environment', async () => {
     const secret = join(scratch, 'secret.txt');
     writeFileSync(secret, 'the-secret');
@@ -390,6 +418,28 @@ describe('extension host: an arbitrary executable', () => {
     // In a container sandbox it is confined, so no trust is needed.
     const container = { isolation: 'container' } as Sandbox;
     assert.equal(host({}, container).isolationOf(example, false), 'container');
+    // The same where the operating system confines it.
+    const confined = { isolation: 'os-sandbox' } as Sandbox;
+    assert.equal(host({}, confined).isolationOf(example, false), 'os-sandbox');
+    assert.equal(host({}, confined).isolationOf(example, true), 'os-sandbox');
+  });
+
+  it('confined by the operating system, it serves the contract without anybody trusting it', {
+    skip: !hasPython || !osSandbox.ok,
+  }, async () => {
+    const confined = host({}, new SeatbeltSandbox());
+    await confined.describe(example);
+    const plugin = new PluginAnalyzer({
+      host: confined,
+      plugin: example,
+      provided: { id: 'python-ast', extensions: ['.py'] },
+      trusted: false,
+    });
+    const [analyzed] = await plugin.analyze([{ file: 'app/a.py', source: 'def run():\n    pass\n' }]);
+    assert.deepEqual(
+      analyzed?.symbols.map((symbol) => [symbol.name, symbol.kind]),
+      [['run', 'function']],
+    );
   });
 
   it('once trusted, a plugin in another language serves the same contract', {

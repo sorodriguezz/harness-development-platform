@@ -37,7 +37,9 @@ const CONTROLS: [path: string, control: Control][] = [
   ['agents.governance.rejectUnsupportedStrictBudgets', { kind: 'on' }],
   ['agents.governance.rejectUnobservableAgents', { kind: 'on' }],
   ['agents.governance.monitoredConsent', { kind: 'subset' }],
-  ['execution.sandbox.mode', { kind: 'order', order: ['process', 'container'] }],
+  // `auto` may resolve to `process`: it is weaker than asking for a boundary by name.
+  ['execution.sandbox.mode', { kind: 'order', order: ['process', 'auto', 'os', 'container'] }],
+  ['execution.sandbox.allowLoopback', { kind: 'off' }],
   ['coordination.requireIntegration', { kind: 'on' }],
   ['coordination.requireApproval', { kind: 'on' }],
   ['technology.mode', { kind: 'order', order: ['online', 'offline'] }],

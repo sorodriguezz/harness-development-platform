@@ -5,9 +5,10 @@
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import type { ProcessConfinement } from '../../core/contracts/index.ts';
 
 export interface CodeModeLimits {
   timeoutMs: number;
@@ -37,6 +38,8 @@ export interface CodeModeResult {
   durationMs: number;
   /** What actually isolated the program, stated as it is. */
   isolation: 'node-permission-process';
+  /** Set when the operating system confined the process as well. */
+  confinedBy?: 'os-sandbox';
 }
 
 export interface CodeModeRequest {
@@ -46,6 +49,12 @@ export interface CodeModeRequest {
   /** Executes one tool call on behalf of the program; rejects when it is not allowed. */
   call(toolId: string, input: unknown): Promise<unknown>;
   signal?: AbortSignal;
+  /**
+   * Confinement by the operating system, where there is one. The permission model of Node is
+   * defense in depth, not a boundary against hostile code; with this the process has no
+   * network and no file to read whatever it manages inside the runtime.
+   */
+  confinement?: ProcessConfinement;
 }
 
 const RUNNER = fileURLToPath(new URL('./runner.ts', import.meta.url));
@@ -61,6 +70,7 @@ export async function runProgram(request: CodeModeRequest): Promise<CodeModeResu
     logs: [],
     durationMs: Date.now() - started,
     isolation: 'node-permission-process',
+    ...(request.confinement ? { confinedBy: request.confinement.kind } : {}),
     ...extra,
   });
   if (Buffer.byteLength(request.program) > limits.maxProgramBytes) {
@@ -68,9 +78,9 @@ export async function runProgram(request: CodeModeRequest): Promise<CodeModeResu
   }
 
   const cwd = await mkdtemp(join(tmpdir(), 'hdp-code-'));
-  const child = spawn(
-    process.execPath,
-    [
+  const node = {
+    executable: process.execPath,
+    args: [
       '--permission',
       `--allow-fs-read=${RUNNER}`,
       '--disallow-code-generation-from-strings',
@@ -78,6 +88,16 @@ export async function runProgram(request: CodeModeRequest): Promise<CodeModeResu
       '--no-warnings',
       RUNNER,
     ],
+  };
+  const { executable, args } =
+    request.confinement?.wrap(node, {
+      writable: [cwd],
+      // The runtime itself and this one file: nothing else of the installation.
+      readable: [RUNNER, dirname(dirname(process.execPath))],
+    }) ?? node;
+  const child = spawn(
+    executable,
+    args,
     // No environment at all: there is nothing of the host to read.
     { cwd, env: {}, stdio: ['pipe', 'pipe', 'pipe'] },
   );

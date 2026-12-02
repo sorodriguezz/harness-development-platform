@@ -6,8 +6,21 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { stringify } from 'yaml';
+import { seatbeltAvailable } from '../../execution/sandbox/index.ts';
 
 const run = promisify(execFile);
+
+/**
+ * What `execution.sandbox.mode: auto` resolves to on the machine running the suite: the
+ * sandbox of the operating system where there is one, a clean process otherwise. A test whose
+ * outcome depends on the isolation in use says so with this, or pins the mode.
+ */
+export const DEFAULT_ISOLATION = (await seatbeltAvailable()).ok
+  ? ('os-sandbox' as const)
+  : ('process' as const);
+
+/** A `harness.yaml` that runs checks as a clean process: for what that mode refuses or reports. */
+export const PROCESS_SANDBOX = 'execution:\n  sandbox:\n    mode: process\n';
 
 export const CLI = fileURLToPath(new URL('../../apps/cli/main.ts', import.meta.url));
 

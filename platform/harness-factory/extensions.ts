@@ -604,7 +604,7 @@ export class ExtensionsUseCases {
       runtime: plugin.manifest.runtime.type,
       provides: plugin.manifest.provides,
       requestedPermissions: plugin.manifest.permissions.requested,
-      isolation: isolation ?? 'none: needs container sandbox or explicit trust',
+      isolation: isolation ?? 'none: needs a sandbox that confines it (os or container) or explicit trust',
     };
   }
 
@@ -727,7 +727,7 @@ export class ExtensionsUseCases {
     if (!isolation) {
       throw new HdpError(
         'governance-rejected',
-        `plugin ${id} is an arbitrary executable and the sandbox in use is not a security boundary; use container mode, or enable it with explicit trust`,
+        `plugin ${id} is an arbitrary executable and the sandbox in use is not a security boundary; use execution.sandbox.mode os or container, or enable it with explicit trust`,
       );
     }
     const conformance = await this.testPlugin(id, { trusted });

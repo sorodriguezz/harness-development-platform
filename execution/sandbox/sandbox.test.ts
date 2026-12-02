@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { cleanup, tempDir } from '../../tests/support/workspace.ts';
 import { ContainerSandbox } from './container.ts';
 import { ProcessSandbox } from './process.ts';
+import { SeatbeltSandbox, seatbeltAvailable, seatbeltProfile, toolchainRoots } from './seatbelt.ts';
 
 const dirs: string[] = [];
 const temp = () => {
@@ -133,5 +136,134 @@ describe('ContainerSandbox', () => {
     const result = await container.run({ command: 'sleep 60', cwd: temp(), timeoutMs: 1_500 });
     assert.equal(result.timedOut, true);
     assert.ok(result.durationMs < 20_000);
+  });
+});
+
+describe('the profile the operating system is given', () => {
+  it('denies everything, then allows the copy, what is named, and nothing of the network', () => {
+    const profile = seatbeltProfile({ writable: ['/work/copy'], readable: ['/opt/tool "x"'] });
+    assert.match(profile, /^\(version 1\)\n\(deny default\)\n/);
+    assert.match(profile, /\(allow file-write\* \(subpath "\/work\/copy"\)/);
+    // What is readable is the copy and what was named; a quote in a path does not end the string.
+    assert.match(
+      profile,
+      /\(allow file-read\* \(subpath "\/opt\/tool \\"x\\""\) \(subpath "\/work\/copy"\)\)/,
+    );
+    assert.match(profile, /\(deny file-read\* [^\n]*\(subpath "\/private\/tmp"\)\)/);
+    assert.doesNotMatch(profile, /network/);
+    assert.doesNotMatch(profile, /securityd|SecurityServer/);
+    const loopback = seatbeltProfile({ writable: ['/w'], readable: [], allowLoopback: true });
+    assert.match(loopback, /\(allow network-outbound \(remote ip "localhost:\*"\)\)/);
+    assert.doesNotMatch(loopback, /\(allow network\*\)|remote ip "\*/);
+  });
+
+  it('takes each directory of the PATH and the libraries next to a bin, never what is above them', () => {
+    assert.deepEqual(toolchainRoots('/home/ana/.nvm/v26/bin:/home/ana/tools::relative/bin'), [
+      '/home/ana/.nvm/v26/bin',
+      '/home/ana/.nvm/v26/lib',
+      '/home/ana/.nvm/v26/libexec',
+      '/home/ana/tools',
+    ]);
+    // `~/bin` does not open the home, nor `/bin` the whole disk.
+    assert.ok(!toolchainRoots('/home/ana/bin:/bin').some((root) => root === '/home/ana' || root === '/'));
+    assert.deepEqual(toolchainRoots(undefined), []);
+  });
+});
+
+const seatbelt = await seatbeltAvailable();
+
+describe('SeatbeltSandbox', { skip: seatbelt.ok ? false : seatbelt.detail }, () => {
+  const sandbox = new SeatbeltSandbox({ PATH: process.env.PATH, SECRET_TOKEN: 'do-not-leak' });
+  const run = (command: string, cwd = temp(), extra: Partial<Parameters<typeof sandbox.run>[0]> = {}) =>
+    sandbox.run({ command, cwd, timeoutMs: 20_000, ...extra });
+
+  it('runs a command in the copy, with a clean environment, and says how it was isolated', async () => {
+    const dir = temp();
+    writeFileSync(join(dir, 'input.txt'), 'candidate');
+    const result = await run('cat input.txt; echo written > output.txt; echo "[$SECRET_TOKEN]" >&2', dir);
+    assert.deepEqual(
+      [result.exitCode, result.stdout, result.stderr.trim(), result.isolation],
+      [0, 'candidate', '[]', 'os-sandbox'],
+    );
+    assert.equal(readFileSync(join(dir, 'output.txt'), 'utf8'), 'written\n');
+    assert.equal((await run('exit 3')).exitCode, 3);
+    // The toolchain on the PATH is usable, and so is a home of its own.
+    const node = await run('node -e "console.log(1 + 1)" && echo x > "$HOME/scratch" && cat "$HOME/scratch"');
+    assert.deepEqual([node.exitCode, node.stdout], [0, '2\nx\n']);
+  });
+
+  it('runs a test suite of the copy: the runtime finds no manifest above it and goes on', async () => {
+    const dir = temp();
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
+    writeFileSync(join(dir, 'sum.ts'), 'export const sum = (a: number, b: number): number => a + b;\n');
+    writeFileSync(
+      join(dir, 'sum.test.ts'),
+      "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { sum } from './sum.ts';\ntest('sums', () => assert.equal(sum(1, 2), 3));\n",
+    );
+    const result = await run('node --test', dir);
+    assert.equal(result.exitCode, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /pass 1/);
+  });
+
+  it('cannot write outside the copy', async () => {
+    const elsewhere = temp();
+    const result = await run(
+      `echo x > ${join(elsewhere, 'planted')}; echo x > ${join(homedir(), '.hdp-planted')}`,
+    );
+    assert.match(result.stderr, /Operation not permitted/);
+    assert.equal(existsSync(join(elsewhere, 'planted')), false);
+    assert.equal(existsSync(join(homedir(), '.hdp-planted')), false);
+  });
+
+  it('cannot read the home of the user or the temporary files of other programs', async () => {
+    const elsewhere = temp();
+    writeFileSync(join(elsewhere, 'credentials'), 'hunter2-hunter2');
+    const result = await run(`cat ${join(elsewhere, 'credentials')}; ls ${homedir()}`);
+    assert.notEqual(result.exitCode, 0);
+    assert.equal(result.stdout, '');
+    assert.equal((result.stderr.match(/Operation not permitted/g) ?? []).length, 2);
+  });
+
+  it('reads what the caller names: what the copy links to, and paths of an approved environment', async () => {
+    const dir = temp();
+    const dependencies = temp();
+    mkdirSync(join(dependencies, 'pkg'));
+    writeFileSync(join(dependencies, 'pkg', 'index.js'), 'module.exports = 42;');
+    symlinkSync(dependencies, join(dir, 'deps'));
+    const denied = await run('cat deps/pkg/index.js', dir);
+    assert.notEqual(denied.exitCode, 0);
+    const linked = await run('cat deps/pkg/index.js', dir, { readable: [dependencies] });
+    assert.deepEqual([linked.exitCode, linked.stdout], [0, 'module.exports = 42;']);
+    // Reading it is not being able to change it.
+    const tampered = await run('echo x > deps/pkg/index.js', dir, { readable: [dependencies] });
+    assert.notEqual(tampered.exitCode, 0);
+    assert.equal(readFileSync(join(dependencies, 'pkg', 'index.js'), 'utf8'), 'module.exports = 42;');
+    const named = await run('cat "$FIXTURES/pkg/index.js"', temp(), { env: { FIXTURES: dependencies } });
+    assert.deepEqual([named.exitCode, named.stdout], [0, 'module.exports = 42;']);
+  });
+
+  it('has no network, not even to this machine, unless loopback is allowed', async () => {
+    const server = createServer((socket) => socket.end('hello')).listen(0, '127.0.0.1');
+    await new Promise((done) => server.once('listening', done));
+    const { port } = server.address() as { port: number };
+    const connect = `node -e "require('net').connect(${port}, '127.0.0.1').on('data', (d) => console.log(String(d))).on('error', (e) => { console.log(e.code); process.exitCode = 7; })"`;
+    try {
+      const blocked = await run(connect);
+      assert.deepEqual([blocked.exitCode, blocked.stdout.trim()], [7, 'EPERM']);
+      const open = new SeatbeltSandbox({ PATH: process.env.PATH }, { allowLoopback: true });
+      const reached = await open.run({ command: connect, cwd: temp(), timeoutMs: 20_000 });
+      assert.deepEqual([reached.exitCode, reached.stdout.trim()], [0, 'hello']);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('kills the whole process group on timeout and refuses package installs', async () => {
+    const result = await sandbox.run({ command: 'sleep 30 & sleep 30', cwd: temp(), timeoutMs: 300 });
+    assert.equal(result.timedOut, true);
+    assert.ok(result.durationMs < 5_000);
+    const install = await run('npm install left-pad');
+    assert.equal(install.exitCode, 126);
+    assert.match(install.stderr, /hdp install guard/);
   });
 });

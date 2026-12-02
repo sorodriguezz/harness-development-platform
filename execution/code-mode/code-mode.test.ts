@@ -3,6 +3,7 @@
 // given, and it must be stopped when it exceeds its quotas.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { SeatbeltConfinement, seatbeltAvailable } from '../sandbox/index.ts';
 import { type CodeModeLimits, type CodeModeRequest, runProgram } from './index.ts';
 
 const LIMITS: CodeModeLimits = {
@@ -23,7 +24,36 @@ const run = (
     toolIds: options.toolIds ?? ['inventory.items.list', 'inventory.items.get'],
     call: options.call ?? (async (toolId, input) => ({ toolId, input })),
     limits: { ...LIMITS, ...options.limits },
+    ...(options.confinement ? { confinement: options.confinement } : {}),
   });
+
+const osSandbox = await seatbeltAvailable();
+
+describe('the operating system confines the program as well, where it can', {
+  skip: osSandbox.ok ? false : osSandbox.detail,
+}, () => {
+  const confinement = new SeatbeltConfinement();
+
+  it('runs the same program with the same tools, and says it was confined', async () => {
+    const result = await run(
+      `const page = await tools.inventory.items.list({ limit: 2 });
+       console.log('got', page.items.length);
+       return page.items.map((item) => item.id);`,
+      { confinement, call: async () => ({ items: [{ id: 1 }, { id: 2 }] }) },
+    );
+    assert.equal(result.status, 'completed', result.error);
+    assert.deepEqual(result.value, [1, 2]);
+    assert.deepEqual(result.logs, ['got 2']);
+    assert.deepEqual([result.isolation, result.confinedBy], ['node-permission-process', 'os-sandbox']);
+    // Without it nothing says so.
+    assert.equal((await run('return 1;')).confinedBy, undefined);
+  });
+
+  it('still stops a program that does not end', async () => {
+    const result = await run('while (true) {}', { confinement, limits: { timeoutMs: 400 } });
+    assert.equal(result.status, 'timeout');
+  });
+});
 
 describe('a program composes tool calls outside the model', () => {
   it('calls the tools it was given and returns a compact result', async () => {

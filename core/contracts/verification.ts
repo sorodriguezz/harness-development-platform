@@ -77,7 +77,17 @@ export interface VerificationReport {
   finishedAt: string;
 }
 
-export type IsolationLevel = 'process' | 'container';
+/**
+ * `process`: a clean environment, not a boundary. `os-sandbox`: confined by the operating
+ * system (no network, writes only in the copy, the user's home hidden). `container`: its own
+ * file system and no network.
+ */
+export type IsolationLevel = 'process' | 'os-sandbox' | 'container';
+
+/** Whether code run at this level cannot reach the network or the files of the user by itself. */
+export function isBoundary(level: IsolationLevel): boolean {
+  return level === 'os-sandbox' || level === 'container';
+}
 
 export interface SandboxRequest {
   /** Shell command line, as written in an approved profile. */
@@ -85,6 +95,8 @@ export interface SandboxRequest {
   /** Directory the command runs in: a disposable copy of the candidate, never the user's tree. */
   cwd: string;
   env?: Record<string, string>;
+  /** Paths outside `cwd` the command reads: what the copy links to instead of copying. */
+  readable?: string[];
   timeoutMs: number;
   maxOutputBytes?: number;
 }
@@ -106,6 +118,28 @@ export interface Sandbox {
   readonly isolation: IsolationLevel;
   available(): Promise<{ ok: boolean; detail: string }>;
   run(request: SandboxRequest, signal?: AbortSignal): Promise<SandboxResult>;
+}
+
+export interface ConfinedCommand {
+  executable: string;
+  args: string[];
+}
+
+export interface ConfinementPolicy {
+  /** Directories the command may write to. They are readable too. */
+  writable: string[];
+  /** Directories and files the command may read where reading is otherwise hidden. */
+  readable: string[];
+  allowLoopback?: boolean;
+}
+
+/**
+ * Confinement by the operating system for a process HDP starts itself (a program of tools, a
+ * plugin): the command is rewritten so that the system refuses what the policy does not allow.
+ */
+export interface ProcessConfinement {
+  readonly kind: 'os-sandbox';
+  wrap(command: ConfinedCommand, policy: ConfinementPolicy): ConfinedCommand;
 }
 
 /** Content-addressed store for raw outputs. Evidence refers to artifacts by digest. */

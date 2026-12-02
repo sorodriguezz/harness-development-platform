@@ -17,6 +17,7 @@ import {
   type EventType,
   HdpError,
   type Id,
+  isBoundary,
   type Principal,
   redactSecrets,
 } from '../../core/contracts/index.ts';
@@ -96,7 +97,7 @@ const AUDIT_ACTIONS: Readonly<Record<string, string>> = {
   'AUD-06': 'hdp verify the tasks named: a run without its report or raw output is not evidence',
   'AUD-07': 'hdp harness build',
   'AUD-08': 'hdp harness validate',
-  'AUD-09': 'execution.sandbox.mode: container',
+  'AUD-09': 'execution.sandbox.mode: os (macOS) or container',
   'AUD-10':
     'measure it (hdp experiment run, hdp skill evaluate) or go back (hdp harness rollback, hdp skill rollback)',
   'AUD-11':
@@ -746,13 +747,17 @@ export class MaintenanceUseCases {
       'AUD-09',
       'K-10',
       'Untrusted code runs isolated from the host',
-      !available.ok ? 'failed' : sandbox.isolation === 'container' ? 'passed' : 'not-verifiable',
+      !available.ok ? 'failed' : isBoundary(sandbox.isolation) ? 'passed' : 'not-verifiable',
       !available.ok
         ? `the ${sandbox.isolation} sandbox is not available: ${available.detail}`
         : sandbox.isolation === 'container'
           ? 'checks run in a container without network or credentials'
-          : 'checks run as a process of this user, with a clean environment: a hostile test can still read what the user can',
-      sandbox.isolation === 'container' && available.ok ? undefined : 'execution.sandbox.mode: container',
+          : sandbox.isolation === 'os-sandbox'
+            ? 'checks run confined by the operating system: no network, writes only in the copy, the home of the user hidden'
+            : 'checks run as a process of this user, with a clean environment: a hostile test can still read what the user can',
+      isBoundary(sandbox.isolation) && available.ok
+        ? undefined
+        : 'execution.sandbox.mode: os (macOS) or container',
     );
 
     // K-14: nothing learned or tuned is in use without an evaluation that found it eligible.

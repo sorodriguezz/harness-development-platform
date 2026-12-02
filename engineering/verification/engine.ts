@@ -304,12 +304,7 @@ export class VerificationEngine {
     context: CheckContext,
     workDir: string,
   ): Promise<Partial<PolicyResult> & { status: CheckStatus }> {
-    const run = await this.#execute(
-      check.command,
-      context.candidateDir,
-      context.profile,
-      check.timeoutSeconds,
-    );
+    const run = await this.#execute(check.command, context.candidateDir, context, check.timeoutSeconds);
     const evidenceRefs = [this.#storeOutput(run)];
     const base = { evidenceRefs, durationMs: run.durationMs, isolation: run.isolation };
     const unavailable = unavailableReason(run);
@@ -401,7 +396,7 @@ export class VerificationEngine {
     const baselineDir = join(workDir, `baseline-${check.id}`);
     await this.#deps.repositories.exportCommit(context.root, context.baselineCommitOid, baselineDir);
     await linkEnvironment(context.root, baselineDir, context.profile.environment.link);
-    const run = await this.#execute(check.command, baselineDir, context.profile, check.timeoutSeconds);
+    const run = await this.#execute(check.command, baselineDir, context, check.timeoutSeconds);
     if (unavailableReason(run)) return undefined;
     const metric = metricOf(pattern, run);
     if (metric !== undefined) this.#deps.baselines.set(key, metric);
@@ -414,7 +409,7 @@ export class VerificationEngine {
     workDir: string,
   ): Promise<Partial<PolicyResult> & { status: CheckStatus }> {
     const started = performance.now();
-    const { repositoryId, candidateDir, profile } = context;
+    const { repositoryId, candidateDir } = context;
     const error = (message: string, extra: Partial<Finding> = {}) => ({
       status: 'error' as const,
       durationMs: performance.now() - started,
@@ -422,7 +417,7 @@ export class VerificationEngine {
     });
 
     // Tests must pass on the unmodified candidate, or a "killed" mutant means nothing.
-    const clean = await this.#execute(check.testCommand, candidateDir, profile, check.timeoutSeconds);
+    const clean = await this.#execute(check.testCommand, candidateDir, context, check.timeoutSeconds);
     const unavailable = unavailableReason(clean);
     if (unavailable) return error(unavailable);
     if (clean.exitCode !== 0)
@@ -448,7 +443,7 @@ export class VerificationEngine {
       await cp(candidateDir, mutantDir, { recursive: true, verbatimSymlinks: true });
       const path = join(mutantDir, mutant.file);
       await writeFile(path, applyMutant(await readFile(path, 'utf8'), mutant));
-      const run = await this.#execute(check.testCommand, mutantDir, profile, check.timeoutSeconds);
+      const run = await this.#execute(check.testCommand, mutantDir, context, check.timeoutSeconds);
       await rm(mutantDir, { recursive: true, force: true });
       if (run.startFailure) return error(unavailableReason(run) ?? run.startFailure);
       // A mutant that makes the tests hang is detected: it counts as killed.
@@ -482,13 +477,16 @@ export class VerificationEngine {
   #execute(
     command: string,
     cwd: string,
-    profile: QualityProfile,
+    context: Pick<CheckContext, 'profile' | 'root'>,
     timeoutSeconds: number,
   ): Promise<SandboxResult> {
+    const { environment } = context.profile;
     return this.#deps.sandbox.run({
       command,
       cwd,
-      env: profile.environment.env,
+      env: environment.env,
+      // What the copy links to instead of copying is read where it is, in the repository.
+      readable: environment.link.map((link) => join(context.root, link)),
       timeoutMs: timeoutSeconds * 1000,
     });
   }

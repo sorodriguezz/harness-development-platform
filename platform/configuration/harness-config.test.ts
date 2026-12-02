@@ -65,7 +65,14 @@ describe('harness configuration', () => {
       [config.execution.sandbox.mode, config.execution.sandbox.image],
       ['container', 'node:26'],
     );
-    assert.equal(parseHarnessConfig({}).config.execution.sandbox.mode, 'process');
+    // By default, the strongest isolation the machine can run; a boundary can be asked for by name.
+    const defaults = parseHarnessConfig({}).config.execution.sandbox;
+    assert.deepEqual([defaults.mode, defaults.allowLoopback, defaults.readable], ['auto', false, []]);
+    const os = parseHarnessConfig({
+      execution: { sandbox: { mode: 'os', allowLoopback: true, readable: ['~/.m2'] } },
+    }).config.execution.sandbox;
+    assert.deepEqual([os.mode, os.allowLoopback, os.readable], ['os', true, ['~/.m2']]);
+    assert.throws(() => parseHarnessConfig({ execution: { sandbox: { mode: 'vm' } } }), HdpError);
   });
 
   it('rejects invalid values with the path of each problem', () => {

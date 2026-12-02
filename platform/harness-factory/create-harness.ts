@@ -2,8 +2,8 @@
 // economics modules depend on ports, and model providers are reachable only through the
 // Inference Gateway built here (K-10).
 import { randomUUID } from 'node:crypto';
-import { userInfo } from 'node:os';
-import { join } from 'node:path';
+import { homedir, userInfo } from 'node:os';
+import { join, resolve } from 'node:path';
 import { ClaudeCodeAdapter } from '../../adapters/agents/claude-code/index.ts';
 import { LocalChangeHost } from '../../adapters/change-hosts/index.ts';
 import { GitRepositoryProvider } from '../../adapters/git/index.ts';
@@ -43,7 +43,13 @@ import {
   VerificationEngine,
 } from '../../engineering/verification/index.ts';
 import { RunStore } from '../../execution/runtime/index.ts';
-import { ContainerSandbox, ProcessSandbox } from '../../execution/sandbox/index.ts';
+import {
+  ContainerSandbox,
+  ProcessSandbox,
+  SeatbeltConfinement,
+  SeatbeltSandbox,
+  seatbeltAvailable,
+} from '../../execution/sandbox/index.ts';
 import { KnowledgeFactStore } from '../../learning/knowledge-graph/index.ts';
 import { MemoryStore } from '../../learning/memory/index.ts';
 import { SkillRegistry, SkillVersionStore } from '../../learning/skills/index.ts';
@@ -65,6 +71,7 @@ import {
   ExceptionStore,
   SourceGateway,
 } from '../../technology/index.ts';
+import type { HarnessConfig } from '../configuration/index.ts';
 import { ExtensionHost, PluginStore } from '../plugins/index.ts';
 import { composeConfiguration, Extensions } from './composition.ts';
 import { Harness } from './harness.ts';
@@ -145,6 +152,35 @@ const LOCAL_OWNER_LAYER: PolicyLayer = {
     reason: 'local workspace owner',
   })),
 };
+
+/**
+ * The sandbox the configuration asks for. `auto` is the strongest one this machine can run
+ * now: a container when an image is named and the runtime answers, the sandbox of the
+ * operating system where there is one, and otherwise a process with a clean environment.
+ */
+async function chooseSandbox(
+  settings: HarnessConfig['execution']['sandbox'],
+  env: NodeJS.ProcessEnv,
+  workspaceRoot: string,
+): Promise<Sandbox> {
+  const container = () =>
+    new ContainerSandbox({ image: settings.image ?? '', memory: settings.memory, cpus: settings.cpus });
+  const os = () =>
+    new SeatbeltSandbox(env, {
+      allowLoopback: settings.allowLoopback,
+      readable: settings.readable.map((path) =>
+        path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : resolve(workspaceRoot, path),
+      ),
+    });
+  if (settings.mode === 'container') return container();
+  if (settings.mode === 'os') return os();
+  if (settings.mode === 'process') return new ProcessSandbox(env);
+  if (settings.image) {
+    const candidate = container();
+    if ((await candidate.available()).ok) return candidate;
+  }
+  return (await seatbeltAvailable()).ok ? os() : new ProcessSandbox(env);
+}
 
 export async function createHarness(options: CreateHarnessOptions): Promise<Harness> {
   const env = options.env ?? process.env;
@@ -237,16 +273,9 @@ export async function createHarness(options: CreateHarnessOptions): Promise<Harn
     },
   });
 
-  const sandboxConfig = config.execution.sandbox;
-  const sandbox =
-    options.sandbox ??
-    (sandboxConfig.mode === 'container'
-      ? new ContainerSandbox({
-          image: sandboxConfig.image ?? '',
-          memory: sandboxConfig.memory,
-          cpus: sandboxConfig.cpus,
-        })
-      : new ProcessSandbox(env));
+  const sandbox = options.sandbox ?? (await chooseSandbox(config.execution.sandbox, env, workspace.root));
+  // What HDP starts itself (programs of tools, plugins) is confined the same way where it can be.
+  const confinement = (await seatbeltAvailable()).ok ? new SeatbeltConfinement() : undefined;
   const artifacts = new FileArtifactStore(db, join(stateDir, 'artifacts'), clock);
   const techConfig = config.technology;
   const fixtureSource = (dir: string | undefined) => {
@@ -298,7 +327,11 @@ export async function createHarness(options: CreateHarnessOptions): Promise<Harn
     env,
     composition,
     store: new PluginStore(db, clock, workspace.id),
-    host: new ExtensionHost({ sandbox, limits: config.extensions.plugins }),
+    host: new ExtensionHost({
+      sandbox,
+      limits: config.extensions.plugins,
+      ...(confinement ? { confinement } : {}),
+    }),
     maxConsecutiveFailures: config.extensions.plugins.maxConsecutiveFailures,
     onStopped: (pluginId, error) =>
       journal.append({
@@ -373,6 +406,7 @@ export async function createHarness(options: CreateHarnessOptions): Promise<Harn
     experiments: new ExperimentStore({ db, clock }),
     harnessVersions: new HarnessVersionStore({ db, clock, artifacts }),
     incidents: new IncidentStore({ db, clock }),
+    ...(confinement ? { confinement } : {}),
     arm: options.systemConfig !== undefined,
     configurationNow: () => {
       try {

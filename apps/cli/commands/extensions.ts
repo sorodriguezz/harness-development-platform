@@ -31,7 +31,10 @@ function renderConformance(result: Result<'testPlugin'>): string {
   return [
     fields([
       ['plugin', `${result.id}@${result.version}`],
-      ['isolation', result.isolation ?? 'none: needs container sandbox or --trusted'],
+      [
+        'isolation',
+        result.isolation ?? 'none: needs a sandbox that confines it (os or container) or --trusted',
+      ],
       ['conformance', result.passed ? 'PASSED' : 'FAILED'],
     ]),
     '',

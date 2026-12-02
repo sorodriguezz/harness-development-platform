@@ -171,9 +171,27 @@ async function doctor(context: Context) {
   const [git, claude] = await Promise.all([version('git', ['--version']), version('claude', ['--version'])]);
   const workspace = harness.inspectWorkspace();
   const nodeMajor = Number(process.versions.node.split('.')[0]);
+  const sandbox = await harness.sandboxStatus();
+  const supported = process.platform === 'darwin' || process.platform === 'linux';
   return {
     checks: [
+      {
+        name: 'platform',
+        ok: supported,
+        detail: supported
+          ? `${process.platform} ${process.arch}`
+          : `${process.platform} is not supported: HDP runs on macOS and Linux (on Windows, inside WSL)`,
+      },
       { name: 'node', ok: nodeMajor >= 26, detail: process.versions.node },
+      {
+        name: 'sandbox',
+        ok: sandbox.available,
+        detail: `${sandbox.isolation} (execution.sandbox.mode: ${sandbox.configured}): ${sandbox.detail}${
+          sandbox.boundary
+            ? ''
+            : '. Checks can read what this user can; `os` (macOS) or `container` confine them'
+        }`,
+      },
       { name: 'sqlite', ok: true, detail: sqliteVersion },
       { name: 'git', ok: git !== undefined, detail: git ?? 'not found' },
       {

@@ -17,8 +17,10 @@ import {
   HdpError,
   type Id,
   type InferenceResult,
+  isBoundary,
   type Phase,
   type Principal,
+  type ProcessConfinement,
   type RepositoryProvider,
   type RepositoryRecord,
   type RepositoryScope,
@@ -155,6 +157,8 @@ export interface HarnessParts {
   /** Opens the workspace again as its files are now: after harness.yaml was rewritten. */
   reopen: () => Promise<Harness>;
   sandbox: Sandbox;
+  /** Confinement by the operating system for processes HDP starts itself, where there is one. */
+  confinement?: ProcessConfinement;
   changeSets: ChangeSetStore;
   blackboard: Blackboard;
   changeHost: ChangeHost;
@@ -358,6 +362,19 @@ export class Harness {
 
   get #principal(): Principal {
     return { userId: this.#parts.user };
+  }
+
+  /** How checks are isolated here: what the configuration asks for and what that resolved to. */
+  async sandboxStatus() {
+    const { sandbox, loadedConfig } = this.#parts;
+    const available = await sandbox.available();
+    return {
+      configured: loadedConfig.config.execution.sandbox.mode,
+      isolation: sandbox.isolation,
+      boundary: isBoundary(sandbox.isolation),
+      available: available.ok,
+      detail: available.detail,
+    };
   }
 
   close(): void {

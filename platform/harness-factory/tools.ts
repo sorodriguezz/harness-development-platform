@@ -452,6 +452,7 @@ export class ToolsUseCases {
       toolIds,
       limits,
       ...(signal ? { signal } : {}),
+      ...(this.#parts.confinement ? { confinement: this.#parts.confinement } : {}),
       call: async (toolId, input) => {
         step += 1;
         const called = await this.gateway.call({

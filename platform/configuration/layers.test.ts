@@ -48,6 +48,24 @@ describe('configuration layers', () => {
     assert.deepEqual(tightened.rejected, []);
     assert.equal(tightened.loaded.config.tools.maxCallsPerTask, 10);
 
+    // How checks are isolated is a control too: `auto` may end up as a plain process, so it
+    // is weaker than a boundary asked for by name, and letting checks reach local ports is
+    // weaker than not.
+    const confined = resolveConfiguration([
+      layer('user', { execution: { sandbox: { mode: 'os' } } }),
+      layer('session', { execution: { sandbox: { mode: 'container', image: 'node:26' } } }),
+    ]);
+    assert.deepEqual(confined.rejected, []);
+    assert.equal(confined.loaded.config.execution.sandbox.mode, 'container');
+    const loosened = resolveConfiguration([
+      layer('user', { execution: { sandbox: { mode: 'process', allowLoopback: true } } }),
+    ]);
+    assert.deepEqual(loosened.rejected.map((rejection) => rejection.path).sort(), [
+      'execution.sandbox.allowLoopback',
+      'execution.sandbox.mode',
+    ]);
+    assert.equal(loosened.loaded.config.execution.sandbox.mode, 'auto');
+
     for (const name of ['user', 'session', 'pack'] as const) {
       const resolved = resolveConfiguration([
         layer(name, {

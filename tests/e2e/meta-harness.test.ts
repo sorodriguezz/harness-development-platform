@@ -16,6 +16,7 @@ import {
   type LearningWorkspace,
   makeLearningWorkspace,
 } from '../support/learning-workspace.ts';
+import { DEFAULT_ISOLATION } from '../support/workspace.ts';
 
 const isError = (code: string, message?: RegExp) => (error: unknown) =>
   error instanceof HdpError &&
@@ -815,7 +816,7 @@ describe('MVP 12 — the installation maintains and audits itself without changi
     // of the state to compare the journal with: said, not assumed.
     assert.deepEqual(
       audit.controls.filter((control) => control.status === 'not-verifiable').map((control) => control.id),
-      ['AUD-07', 'AUD-09', 'AUD-11'],
+      ['AUD-07', ...(DEFAULT_ISOLATION === 'process' ? ['AUD-09'] : []), 'AUD-11'],
     );
     assert.equal(audit.verdict, 'not-certified');
     assert.match(byId.get('AUD-11')?.detail ?? '', /each chained to the one before/);
@@ -852,6 +853,27 @@ describe('MVP 12 — the installation maintains and audits itself without changi
     const anchored = await control();
     assert.equal(anchored?.status, 'passed');
     assert.match(anchored?.detail ?? '', /the same history as 1 copy/);
+  });
+
+  it('certifies an installation in which every control can be checked and passes', {
+    skip:
+      DEFAULT_ISOLATION === 'process' ? 'checks run as a process here: isolation cannot be verified' : false,
+  }, async () => {
+    // Pinned by its lockfile, checks confined by the operating system, a strict provider and
+    // a copy of the state to hold the journal against: nothing is left to take on trust.
+    const audit = await ws.harness.maintenance.audit();
+    assert.deepEqual(
+      audit.controls.filter((control) => control.status !== 'passed').map((control) => control.id),
+      [],
+    );
+    assert.deepEqual(
+      [audit.verdict, audit.passed, audit.failed, audit.notVerifiable],
+      ['certified', 15, 0, 0],
+    );
+    assert.match(
+      audit.controls.find((control) => control.id === 'AUD-09')?.detail ?? '',
+      /confined by the operating system/,
+    );
   });
 
   it('goes back to a copy of the state, keeps what was in use, and says so in the journal', async () => {
@@ -978,7 +1000,13 @@ describe('MVP 12 — the same rules from the command line', () => {
 
     const audit = await ws.hdp(['audit', 'system']);
     assert.equal(audit.code, 10);
-    assert.match(audit.stdout, /NOT-CERTIFIED: 12 passed, 0 failed, 3 not verifiable/);
+    // Nothing pinned, no copy of the state to hold the journal against and, where the
+    // operating system cannot confine a check, checks run as a process of this user.
+    const unverifiable = DEFAULT_ISOLATION === 'process' ? 3 : 2;
+    assert.match(
+      audit.stdout,
+      new RegExp(`NOT-CERTIFIED: ${15 - unverifiable} passed, 0 failed, ${unverifiable} not verifiable`),
+    );
     assert.match(audit.stdout, /journal: \d+ event\(s\), last \d+:sha256:[0-9a-f]{64}/);
     const maintenance = await ws.hdp(['maintenance', 'report']);
     assert.equal(maintenance.code, 0);
@@ -992,7 +1020,10 @@ describe('MVP 12 — the same rules from the command line', () => {
     assert.equal((await ws.hdp(['maintenance', 'verify-backup', join(ws.stateDir, 'nowhere')])).code, 9);
     // With a copy to hold the journal against, that control passes; the other two still cannot.
     const anchored = await ws.hdp(['audit', 'system']);
-    assert.match(anchored.stdout, /NOT-CERTIFIED: 13 passed, 0 failed, 2 not verifiable/);
+    assert.match(
+      anchored.stdout,
+      new RegExp(`NOT-CERTIFIED: ${16 - unverifiable} passed, 0 failed, ${unverifiable - 1} not verifiable`),
+    );
     assert.equal((await ws.hdp(['audit', 'system', '--anchor', 'yesterday'])).code, 2);
     const restored = await ws.hdp(['maintenance', 'restore', JSON.parse(backup.stdout).path]);
     assert.equal(restored.code, 0, restored.stderr);

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { NativeGovernedProvider } from '../../adapters/models/native-governed/index.ts';
 import { loadSpecification } from '../../engineering/specifications/index.ts';
 import { createHarness } from '../../platform/harness-factory/index.ts';
-import { cleanup, git, runCli, tempDir } from '../support/workspace.ts';
+import { cleanup, DEFAULT_ISOLATION, git, runCli, tempDir } from '../support/workspace.ts';
 
 const FIXTURE = fileURLToPath(new URL('../../fixtures/scheduling', import.meta.url));
 
@@ -107,7 +107,8 @@ describe('hdp verify: verdicts from observed results', () => {
       assert.equal(provider.calls, 0);
       assert.equal(harness.usage('task').length, 0, 'verification must not consume inference');
       assert.match(report.policyVersion, /^kernel\/1 verification\/1 constitution\/9\.0@[0-9a-f]{12}$/);
-      assert.equal(report.results.find((r) => r.policyId === 'unit')?.isolation, 'process');
+      // Evidence says how each check was isolated: here, the strongest way this machine has.
+      assert.equal(report.results.find((r) => r.policyId === 'unit')?.isolation, DEFAULT_ISOLATION);
       assert.deepEqual(harness.audit({ taskId, types: ['verification.passed'] }).length, 1);
     }));
 

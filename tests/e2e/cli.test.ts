@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
   cleanup,
+  DEFAULT_ISOLATION,
   git,
   makeRepository,
   makeWorkspace,
@@ -168,6 +169,14 @@ describe('CLI: governed operation on a workspace of three repositories', () => {
     const doctor = (await hdp('doctor')).json;
     const provider = (id: string) => doctor.providers.find((p: { id: string }) => p.id === id);
     assert.deepEqual([provider('native-governed').mode, provider('claude-code').admitted], ['strict', false]);
+    // It also says what the machine is and how checks are isolated on it.
+    const check = (name: string) => doctor.checks.find((item: { name: string }) => item.name === name);
+    assert.equal(check('platform').ok, true);
+    assert.equal(check('sandbox').ok, true);
+    assert.match(
+      check('sandbox').detail,
+      new RegExp(`^${DEFAULT_ISOLATION} \\(execution\\.sandbox\\.mode: auto\\)`),
+    );
   });
 
   it('raising a limit beyond its ceiling requires explicit authorization (K-08)', async () => {
