@@ -17,17 +17,46 @@ import {
   approximateTokens,
   type ContextBundle,
   type ContextItem,
+  type ContextLevel,
   type Digest,
   digestOf,
   HdpError,
   type Id,
+  type MemoryCategory,
+  type MemoryScope,
   type Principal,
 } from '../../core/contracts/index.ts';
 import { loadConstitution } from '../../engineering/knowledge/index.ts';
+import { MemoryStore, namespaceKey, taskNamespaces } from '../../learning/memory/index.ts';
 import { repositoryPath } from '../../systems/workspace/index.ts';
 import type { HarnessParts } from './harness.ts';
 import type { SkillRouter } from './skill-router.ts';
 import { TASK_RULES } from './task-rules.ts';
+
+/**
+ * What is remembered and given to a task. An experience is material to learn from, read by
+ * the optimizer; it is not guidance for the next step.
+ */
+const MEMORY_FOR_A_TASK: readonly MemoryCategory[] = ['fact', 'decision', 'procedure', 'hypothesis'];
+/** Whose a record is decides the level it is given at: memory is never a rule (C0). */
+const MEMORY_LEVEL: Record<MemoryScope, ContextLevel> = {
+  task: 'C6',
+  user: 'C6',
+  module: 'C4',
+  repository: 'C3',
+  system: 'C2',
+  organization: 'C1',
+  framework: 'C1',
+  language: 'C1',
+  global: 'C1',
+};
+/** Below anything protected and any skill in use; above code that barely matches. */
+const MEMORY_RELEVANCE = 0.6;
+/**
+ * Terms of what the task is doing that a record must mention to be given to it. The search
+ * is by words: one word in common ("src", "list") says nothing about being about the same.
+ */
+const MEMORY_MIN_TERMS = 2;
 
 export interface AssembleOptions {
   /** What the next step is about. Defaults to the objective of the task. */
@@ -73,6 +102,7 @@ export class ContextUseCases {
       user,
       loadedConfig,
       ledger,
+      memory,
     } = this.#parts;
     const config = loadedConfig.config.context;
     const task = tasks.get(taskId);
@@ -245,6 +275,57 @@ export class ContextUseCases {
 
     items.push(...workingSets.items(taskId));
 
+    // What was verified earlier about what this task is doing (spec §11.4). Only from the
+    // namespaces of the task that the user may read, never more than its own budget, and
+    // never a record more sensitive than what the workspace lets a model be sent.
+    const remembered: Id[] = [];
+    let withheld = 0;
+    if (config.memory.maxRecords > 0 && config.memory.maxTokens > 0) {
+      const namespaces = taskNamespaces({
+        taskId,
+        repositories: [...scope.read, ...scope.write, ...scope.verify],
+        systemIds: task.contract.systemIds,
+        userId: user,
+      }).filter(
+        (namespace) => namespace.scope !== 'repository' || this.#allowed('repository.read', namespace.id),
+      );
+      const found = memory.rank(workspace.id, namespaces, query, {
+        limit: Number.MAX_SAFE_INTEGER,
+        categories: MEMORY_FOR_A_TASK,
+      });
+      let spent = 0;
+      for (const { record, hits, of } of found) {
+        if (remembered.length >= config.memory.maxRecords) break;
+        if (hits < Math.min(MEMORY_MIN_TERMS, of)) break;
+        if (!MemoryStore.within(record, config.memory.maxClassification)) {
+          withheld += 1;
+          continue;
+        }
+        const namespace = namespaceKey({ scope: record.scope, id: record.namespaceId });
+        const entry = item({
+          id: `memory:${record.id}`,
+          kind: 'memory',
+          level: MEMORY_LEVEL[record.scope],
+          // Said where it is read: what is remembered informs, it does not decide.
+          title: `Remembered, not a rule: ${record.category} ${record.id} of ${namespace}`,
+          content: [
+            record.summary,
+            memory.content(record),
+            ...(record.sourceRefs.length ? [`Sources: ${record.sourceRefs.join(', ')}`] : []),
+          ].join('\n'),
+          relevance: MEMORY_RELEVANCE * (hits / of),
+          protected: false,
+          sourceRef: `memory:${record.id}`,
+          sourceVersion: record.contentRef,
+          ...(record.scope === 'repository' ? { repositoryId: record.namespaceId } : {}),
+        });
+        if (spent + entry.estimatedTokens > config.memory.maxTokens) continue;
+        spent += entry.estimatedTokens;
+        remembered.push(record.id);
+        items.push(entry);
+      }
+    }
+
     // The context must fit in what the budget still allows for input, leaving room to answer.
     const budget = ledger.getState(task.budgetId);
     const tierBudget = config.budgetByTier[`T${task.assessment.tier}`];
@@ -276,6 +357,10 @@ export class ContextUseCases {
             .map((entry) => [entry.id.replace(/^skill:/, '').replace(/@[^@]*$/, ''), entry.estimatedTokens]),
         ),
         repositories: readable,
+        // What was remembered and reached the model, and what was kept from it for being
+        // more sensitive than the workspace allows to send.
+        memory: remembered.filter((id) => bundle.items.some((entry) => entry.id === `memory:${id}`)),
+        memoryWithheld: withheld,
       },
     });
     return { bundle, repositories: considered, registeredRepositories: registry.list(workspace.id).length };

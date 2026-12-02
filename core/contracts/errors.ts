@@ -29,11 +29,14 @@ export class HdpError extends Error {
 
 export type ProviderErrorKind =
   | 'binary-not-found'
+  | 'not-configured'
   | 'timeout'
   | 'cancelled'
   | 'unparseable-output'
   | 'format-changed'
   | 'usage-limit'
+  /** The provider was stopped between turns: it had used what the task still allowed. */
+  | 'budget-cutoff'
   | 'api-error'
   | 'injected-failure';
 

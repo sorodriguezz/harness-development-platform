@@ -57,6 +57,12 @@ const CONTROLS: [path: string, control: Control][] = [
   // How often a comparison is repeated before it is believed: a layer may ask for more.
   ['metaHarness.experiments.repetitions', { kind: 'min' }],
   ['skills.optimization.repetitions', { kind: 'min' }],
+  ['skills.optimization.allowExternalModel', { kind: 'off' }],
+  // What a model is sent of what was remembered: a narrower layer does not send more of it.
+  [
+    'context.memory.maxClassification',
+    { kind: 'order', order: ['restricted', 'confidential', 'internal', 'public'] },
+  ],
 ];
 
 /** Layers that may relax a control, and which one prevails. Everything else may only tighten. */

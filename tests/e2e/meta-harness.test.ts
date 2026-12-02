@@ -743,6 +743,138 @@ describe('MVP 12 — a workspace without harness.yaml is measured and undone the
   });
 });
 
+describe('MVP 12 — the check of an incident can become a check of the quality profile', () => {
+  let ws: LearningWorkspace;
+  let incidentId: string;
+  const PATH = 'checks/incident-5001.mjs';
+  const PROFILE = '.harness/quality.yaml';
+  const CHECK = [
+    "import byAge from '../src/byAge.js';",
+    'let out;',
+    'try {',
+    '  out = byAge(null);',
+    '} catch {',
+    '  process.exit(1);',
+    '}',
+    'process.exit(Array.isArray(out) && out.length === 0 ? 0 : 1);',
+    '',
+  ].join('\n');
+  const body = (guard: string) =>
+    `export default function byAge(items) {\n  return [...${guard}].sort((a, b) => a - b);\n}\n`;
+  const report = {
+    kind: 'IncidentReport',
+    id: 'PD 5001',
+    source: 'pagerduty',
+    title: 'Sorting a missing list takes the page down',
+    severity: 'high',
+    repository: 'rules',
+    observed: ['TypeError: items is not iterable at byAge'],
+    reproduction: { path: PATH, content: CHECK, command: `node ${PATH}` },
+  };
+  let answers = 0;
+
+  before(async () => {
+    ws = await makeLearningWorkspace({ repositories: { rules: { functions: functions('easy') } } });
+    ws.writeIn('rules', 'src/byAge.js', body('items'));
+    await ws.commit('rules', 'add byAge');
+    // The agent first hands in a change that passes the cases of the repository and fixes
+    // nothing; told that a check still fails, it guards the list.
+    const fixer = new NativeGovernedProvider({
+      respond: (request) => {
+        const context = `${request.system ?? ''}\n${request.prompt}`;
+        if (!context.includes('Fix the defect behind incident')) return ws.respond(request);
+        answers += 1;
+        const text =
+          answers === 1 ? body('items').replace('items)', 'items) /* reviewed */') : body('(items ?? [])');
+        return `=== FILE rules/src/byAge.js ===\n${text}=== END FILE ===\nSUMMARY: looked at byAge`;
+      },
+    });
+    await ws.open({ providers: [fixer] });
+    incidentId = ws.harness.feedback.import(report).incident.id;
+    assert.equal((await ws.harness.feedback.reproduce(incidentId)).status, 'reproduced');
+  });
+  after(() => ws.dispose());
+
+  it('is proposed in the working tree, next to the check, for a person to review', async () => {
+    await assert.rejects(
+      ws.harness.feedback.contract(incidentId, { profile: true }),
+      isError('usage', /add --write/),
+    );
+    const before_ = ws.read(`repos/rules/${PROFILE}`);
+    const proposed = await ws.harness.feedback.contract(incidentId, { write: true, profile: true });
+    assert.deepEqual(
+      [proposed.written, 'task' in proposed && proposed.task !== undefined, proposed.path],
+      [true, false, PATH],
+    );
+    assert.deepEqual('profile' in proposed && proposed.profile, { path: PROFILE, check: 'incident-pd-5001' });
+    const after_ = ws.read(`repos/rules/${PROFILE}`);
+    // What was there stays as it was; one check is added, with the command of the report.
+    assert.ok(after_.startsWith(before_.trimEnd()));
+    assert.match(
+      after_,
+      /- id: incident-pd-5001\n\s+command: node checks\/incident-5001\.mjs\n\s+provides:\n\s+- unit/,
+    );
+    assert.equal(ws.read(`repos/rules/${PATH}`), CHECK);
+    // Asked again, nothing is added twice: there is nothing left to write.
+    await assert.rejects(
+      ws.harness.feedback.contract(incidentId, { write: true, profile: true }),
+      isError('conflict', /not committed yet/),
+    );
+    assert.equal(ws.read(`repos/rules/${PROFILE}`), after_);
+  });
+
+  it('no task is created on a profile that names the check and was not approved with it', async () => {
+    await ws.commit('rules', 'check of incident PD 5001, and its place in the profile');
+    await assert.rejects(
+      ws.harness.feedback.contract(incidentId),
+      isError('conflict', /names the check of .* and is not approved as it is/),
+    );
+    const approved = ws.harness.assurance.approveProfile('rules');
+    assert.deepEqual(
+      approved.profile.checks.map((check) => check.id),
+      ['unit', 'no-debug', 'incident-pd-5001'],
+    );
+    const contract = await ws.harness.feedback.contract(incidentId);
+    assert.ok('task' in contract && contract.task);
+    assert.equal(contract.inProfile, true);
+  });
+
+  it('a change that passes everything else and fixes nothing is not verified; the fix is', async () => {
+    const { taskId = '' } = ws.harness.feedback.show(incidentId);
+    const run = await ws.harness.runs.start(taskId);
+    assert.deepEqual(
+      [run.status, run.attempts.map((attempt) => attempt.verificationStatus)],
+      ['completed', ['failed', 'passed']],
+    );
+    // What turned the first attempt down is the check of the incident and nothing else of the
+    // profile; with it failing, the acceptance of the task is not met either (DONE-001).
+    const [first] = ws.harness.audit({ taskId, types: ['verification.failed'] });
+    assert.deepEqual(first?.payload.notPassed, ['incident-pd-5001', 'DONE-001']);
+    await ws.harness.runs.apply(run.id);
+    assert.equal((await ws.harness.feedback.verifyFix(incidentId)).status, 'fix-verified');
+  });
+
+  it('a repository without a profile has nowhere to take the check', async () => {
+    const { incident } = ws.harness.feedback.import({
+      ...report,
+      id: 'PD-5002',
+      reproduction: {
+        path: 'checks/incident-5002.mjs',
+        content: 'process.exit(1);\n',
+        command: 'node checks/incident-5002.mjs',
+      },
+    });
+    assert.equal((await ws.harness.feedback.reproduce(incident.id)).status, 'reproduced');
+    rmSync(join(ws.repo('rules'), PROFILE));
+    await assert.rejects(
+      ws.harness.feedback.contract(incident.id, { write: true, profile: true }),
+      isError('conflict', /has no \.harness\/quality\.yaml to add the check to/),
+    );
+    // Nothing was left half written.
+    assert.equal(existsSync(join(ws.repo('rules'), 'checks/incident-5002.mjs')), false);
+  });
+});
+
 describe('MVP 12 — an incident becomes a check, a task and a verified fix', () => {
   let ws: LearningWorkspace;
   let incidentId: string;

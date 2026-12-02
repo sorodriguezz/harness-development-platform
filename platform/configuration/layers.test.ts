@@ -165,6 +165,23 @@ describe('configuration layers', () => {
     assert.equal(resolveConfiguration([]).loaded.config.metaHarness.experiments.repetitions, 1);
   });
 
+  it('what a model is sent of what was remembered can be narrowed by a layer, and not widened', () => {
+    const resolved = resolveConfiguration([
+      layer('organization', { context: { memory: { maxClassification: 'internal' } } }),
+      layer('system', { context: { memory: { maxClassification: 'public' } } }),
+      layer('user', { context: { memory: { maxClassification: 'restricted', maxRecords: 1 } } }),
+    ]);
+    assert.deepEqual(resolved.loaded.config.context.memory, {
+      maxRecords: 1,
+      maxTokens: 600,
+      maxClassification: 'public',
+    });
+    assert.deepEqual(
+      resolved.rejected.map((rejection) => rejection.path),
+      ['context.memory.maxClassification'],
+    );
+  });
+
   it('obligations accumulate: no layer can drop what another one added', () => {
     const resolved = resolveConfiguration([
       layer('organization', {

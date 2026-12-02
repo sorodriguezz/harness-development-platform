@@ -12,6 +12,8 @@ import {
   type ModelProvider,
   normalizeUsage,
   type PolicyLayer,
+  ProviderError,
+  type ProviderRequest,
   type ProviderResponse,
   systemClock,
 } from '../../core/contracts/index.ts';
@@ -54,6 +56,7 @@ class OpaqueAgent implements ModelProvider {
       providerStateManagement: 'none',
       tokenCounting: 'estimated',
       deterministic: false,
+      location: 'external',
       fixedOverheadTokens: 100,
       notes: [],
     };
@@ -85,6 +88,7 @@ function setup(
     provider?: NativeGovernedOptions;
     governance?: Partial<GovernancePolicy>;
     maxTokens?: number;
+    finalizationReservePercent?: number;
     extra?: ModelProvider[];
   } = {},
 ) {
@@ -105,6 +109,9 @@ function setup(
     scopeKind: 'task',
     scopeRef: 'TASK-0001',
     maxTokens: options.maxTokens ?? 1_000,
+    ...(options.finalizationReservePercent === undefined
+      ? {}
+      : { finalizationReservePercent: options.finalizationReservePercent }),
     principalId: 'user:ana',
   });
   const provider = new NativeGovernedProvider(options.provider);
@@ -315,5 +322,98 @@ describe('Governance by capability handshake (ECO-008)', () => {
       [described.governance.admitted, described.governance.admitted && described.governance.mode],
       [true, 'strict'],
     );
+  });
+});
+
+/** An agent that runs several turns inside one call, and stops where it is told to. */
+class AgentOfManyTurns extends OpaqueAgent {
+  seen: ProviderRequest | undefined;
+  readonly perTurn: number;
+  constructor(perTurn: number) {
+    super();
+    this.perTurn = perTurn;
+  }
+  override async invoke(request?: ProviderRequest): Promise<ProviderResponse> {
+    this.seen = request;
+    const ceiling = request?.maxTotalTokens ?? Number.POSITIVE_INFINITY;
+    let used = 0;
+    let turns = 0;
+    while (used < ceiling) {
+      used += this.perTurn;
+      turns += 1;
+    }
+    throw new ProviderError('budget-cutoff', `stopped after ${turns} model turn(s)`, {
+      details: {
+        response: {
+          usage: {
+            tokens: normalizeUsage({
+              uncachedInputTokens: used,
+              outputTokens: 0,
+              source: 'provider',
+              precision: 'estimated',
+            }),
+            modelCalls: turns,
+            toolCalls: 0,
+            wallTimeMs: 1,
+          },
+          rawUsage: { observedTurns: turns },
+          mapperVersion: 'opaque/1',
+        },
+      },
+    });
+  }
+}
+
+describe('A call that runs several turns is told where the budget ends (ECO-007)', () => {
+  const consented = { monitoredConsent: ['opaque-cli'] };
+  const RESERVE = 15;
+  // Estimate with margin, the overhead of the adapter and the output allowed.
+  const RESERVED = Math.ceil(12 * 1.2) + 100 + 50;
+
+  it('the ceiling is what was reserved plus what the task may still spend before closing', async () => {
+    const agent = new AgentOfManyTurns(300);
+    const { gateway } = setup({ extra: [agent], governance: consented, finalizationReservePercent: RESERVE });
+    await rejects(gateway.invoke(request({ provider: 'opaque-cli' }), user), 'budget-exhausted');
+    // 15 % of the 1 000 tokens of the task is kept for closing it.
+    assert.equal(agent.seen?.maxTotalTokens, 850);
+    assert.ok(RESERVED < 850);
+  });
+
+  it('closing the task may use the part that was kept for it', async () => {
+    const agent = new AgentOfManyTurns(300);
+    const { gateway } = setup({ extra: [agent], governance: consented, finalizationReservePercent: RESERVE });
+    await rejects(
+      gateway.invoke(request({ provider: 'opaque-cli', phase: 'finalization' }), user),
+      'budget-exhausted',
+    );
+    assert.equal(agent.seen?.maxTotalTokens, 1_000);
+  });
+
+  it('what the turns used is charged, the task stops, and it is not a failure of the provider', async () => {
+    const agent = new AgentOfManyTurns(300);
+    const { gateway, ledger, journal, budgetId } = setup({
+      extra: [agent],
+      governance: consented,
+      finalizationReservePercent: RESERVE,
+    });
+    const error = await rejects(
+      gateway.invoke(request({ provider: 'opaque-cli' }), user),
+      'budget-exhausted',
+    );
+    assert.deepEqual(
+      [error.details.kind, error.details.reservation],
+      ['budget-cutoff', 'settled-with-reported-usage'],
+    );
+    // Three turns of 300 crossed the ceiling of 850: that, and not the estimate, is charged.
+    const state = ledger.getState(budgetId);
+    assert.deepEqual([state.consumedTokens, state.reservedTokens, state.uncertainTokens], [900, 0, 0]);
+    const [failed] = journal.query({ types: ['inference.failed'] });
+    assert.deepEqual(
+      [failed?.payload.kind, failed?.payload.outcome],
+      ['budget-cutoff', 'settled-with-reported-usage'],
+    );
+    // Nothing else is admitted for the task.
+    const next = await rejects(gateway.invoke(request({ provider: 'opaque-cli' }), user), 'budget-exhausted');
+    assert.notEqual(next.details.kind, 'budget-cutoff');
   });
 });

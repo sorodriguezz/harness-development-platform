@@ -56,6 +56,28 @@ describe('harness configuration', () => {
     );
   });
 
+  it('a key further down that nothing reads is reported too, however plausible it looks', () => {
+    const { config, notImplemented } = parseHarnessConfig({
+      skills: {
+        optimization: {
+          provider: 'reflective',
+          schedule: 'nightly',
+          trainingBudget: { maxTokens: 1_000, maxCostUsd: 5 },
+          dataset: { seed: 'x', stratifyBy: 'repository' },
+        },
+      },
+      context: { memory: { maxRecords: 2, embeddings: true } },
+    });
+    assert.deepEqual(notImplemented, [
+      'context.memory.embeddings',
+      'skills.optimization.dataset.stratifyBy',
+      'skills.optimization.schedule',
+      'skills.optimization.trainingBudget.maxCostUsd',
+    ]);
+    // What is read keeps its effect.
+    assert.equal(config.skills.optimization.trainingBudget.maxTokens, 1_000);
+  });
+
   it('container sandbox mode needs an image', () => {
     assert.throws(() => parseHarnessConfig({ execution: { sandbox: { mode: 'container' } } }), HdpError);
     const { config } = parseHarnessConfig({

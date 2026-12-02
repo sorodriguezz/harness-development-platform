@@ -4,7 +4,7 @@ import { HdpError } from '../../core/contracts/index.ts';
 import { openDatabase } from '../../core/state/index.ts';
 import { InMemoryArtifacts } from '../../tests/support/artifacts.ts';
 import { FixedClock } from '../../tests/support/technology.ts';
-import { MemoryStore, namespaceKey, parseNamespace, type RecordInput } from './store.ts';
+import { MemoryStore, namespaceKey, parseNamespace, type RecordInput, taskNamespaces } from './store.ts';
 
 const WS = 'shop';
 const ORDERS = { scope: 'repository', id: 'orders' } as const;
@@ -223,5 +223,74 @@ describe('promotion', () => {
     );
     assert.throws(() => record({ classification: 'secret' }), rejects('usage', /unknown classification/));
     assert.throws(() => record({ summary: '  ' }), rejects('usage', /needs a summary/));
+  });
+});
+
+describe('what a task may be given', () => {
+  it('reads from its own namespace, its repositories and systems, the user and what is for everyone', () => {
+    assert.deepEqual(
+      taskNamespaces({
+        taskId: 'TASK-0007',
+        repositories: ['orders', 'billing', 'orders'],
+        systemIds: ['shop'],
+        userId: 'user:ana',
+      }).map(namespaceKey),
+      [
+        'task:TASK-0007',
+        'repository:billing',
+        'repository:orders',
+        'system:shop',
+        'user:user:ana',
+        'global:global',
+      ],
+    );
+  });
+
+  it('ranks verified records by how many terms of the question they mention, of the categories asked', () => {
+    const { store, record } = setup();
+    const both = store.verify(WS, record().id, []);
+    const one = store.verify(
+      WS,
+      record({ summary: 'Invoices are numbered', content: 'In sequence.' }).id,
+      [],
+    );
+    const experience = store.verify(
+      WS,
+      record({ category: 'experience', summary: 'A run about cancelled orders and invoices', content: '{}' })
+        .id,
+      [],
+    );
+    const ranked = store.rank(WS, [ORDERS], 'cancelled orders invoices', { limit: 10 });
+    assert.deepEqual(
+      ranked.map((entry) => [entry.record.id, entry.hits, entry.of]),
+      [
+        [both.id, 3, 3],
+        [experience.id, 3, 3],
+        [one.id, 1, 3],
+      ],
+    );
+    assert.deepEqual(
+      store
+        .rank(WS, [ORDERS], 'cancelled orders invoices', { categories: ['fact', 'decision'] })
+        .map((entry) => entry.record.id),
+      [both.id, one.id],
+    );
+  });
+
+  it('a record is within a classification when it is no more sensitive than it', () => {
+    const { record } = setup();
+    const internal = record();
+    const restricted = record({ classification: 'restricted', summary: 'Keys of the vault' });
+    assert.deepEqual(
+      [
+        MemoryStore.within(internal, 'internal'),
+        MemoryStore.within(internal, 'public'),
+        MemoryStore.within(restricted, 'confidential'),
+        MemoryStore.within(restricted, 'restricted'),
+        // A classification nobody defined is not within anything.
+        MemoryStore.within({ ...internal, classification: 'whatever' }, 'restricted'),
+      ],
+      [true, false, false, true, false],
+    );
   });
 });

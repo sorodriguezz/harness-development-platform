@@ -15,14 +15,14 @@ export interface InputEstimate {
   precision: 'exact' | 'estimated';
 }
 
-export function estimateInput(
+export async function estimateInput(
   provider: ModelProvider,
   request: ProviderRequest,
   config: EstimationConfig,
-): InputEstimate {
+): Promise<InputEstimate> {
   const capabilities = provider.capabilities();
   if (capabilities.tokenCounting === 'exact' && provider.countInputTokens) {
-    const exact = provider.countInputTokens(request) + capabilities.fixedOverheadTokens;
+    const exact = (await provider.countInputTokens(request)) + capabilities.fixedOverheadTokens;
     return { estimatedInputTokens: exact, upperBound: exact, precision: 'exact' };
   }
   const chars = (request.system?.length ?? 0) + request.prompt.length;

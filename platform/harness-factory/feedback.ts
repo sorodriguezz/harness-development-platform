@@ -8,6 +8,7 @@
 // written into the working tree.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { parseDocument } from 'yaml';
 import {
   type AuthorizationRequest,
   digestOf,
@@ -21,6 +22,7 @@ import {
 } from '../../core/contracts/index.ts';
 import type { TaskRecord } from '../../core/tasks/index.ts';
 import { parseSpecification } from '../../engineering/specifications/index.ts';
+import { PROFILE_PATH, readProfile } from '../../engineering/verification/index.ts';
 import { parseIncidentReport, redactReport } from '../../meta-harness/feedback/index.ts';
 import { repositoryPath } from '../../systems/workspace/index.ts';
 import type { CreateTaskInput, HarnessParts } from './harness.ts';
@@ -30,6 +32,10 @@ export interface FeedbackDeps {
 }
 
 const REPRODUCTION_TIMEOUT_MS = 120_000;
+
+/** Name of the check of an incident in the quality profile of its repository. */
+const profileCheckId = (incident: Incident) =>
+  `incident-${incident.externalId}`.toLowerCase().replace(/[^a-z0-9._-]+/g, '-');
 
 export class FeedbackUseCases {
   readonly #parts: HarnessParts;
@@ -266,13 +272,55 @@ export class FeedbackUseCases {
   }
 
   /**
+   * Adds the check of an incident to the quality profile file of its repository, in the
+   * working tree: a proposal. Nothing verifies with it until a person approves the profile.
+   */
+  #proposeInProfile(incident: Incident, check: { repositoryId: Id; root: string; command: string }): boolean {
+    const path = join(check.root, PROFILE_PATH);
+    const current = readProfile(check.root);
+    if (!current)
+      throw new HdpError('conflict', `${check.repositoryId} has no ${PROFILE_PATH} to add the check to`, {
+        suggestedAction: `hdp quality init ${check.repositoryId} --write`,
+      });
+    const id = profileCheckId(incident);
+    const existing = current.profile.checks.find((item) => item.id === id);
+    if (existing) {
+      if (existing.kind === 'command' && existing.command === check.command) return false;
+      throw new HdpError('conflict', `${PROFILE_PATH} of ${check.repositoryId} already has another "${id}"`);
+    }
+    const before = readFileSync(path, 'utf8');
+    const document = parseDocument(before);
+    document.addIn(
+      ['checks'],
+      document.createNode({
+        id,
+        command: check.command,
+        provides: [incident.proposed?.provides ?? 'unit'],
+      }),
+    );
+    writeFileSync(path, document.toString());
+    try {
+      readProfile(check.root);
+    } catch (error) {
+      // What was there is put back: a proposal never leaves a profile that cannot be read.
+      writeFileSync(path, before);
+      throw error;
+    }
+    return true;
+  }
+
+  /**
    * Turns a reproduced incident into a task: its acceptance is the check passing, and the
    * check itself is protected so that the fix cannot be to change it. The task starts from a
    * commit, so the check has to be committed first: with `write` it is put in the working
    * tree for a person to review and commit, and the task is created on the next call.
+   *
+   * With `profile` the check is also proposed as an entry of the quality profile of the
+   * repository, so that the task, and every one after it, is verified by it. The profile is
+   * a person's to approve; until the defect is fixed every task of the repository fails it.
    */
-  async contract(incidentId: Id, options: { write?: boolean } = {}) {
-    const { incidents, workspace, repositoryProvider } = this.#parts;
+  async contract(incidentId: Id, options: { write?: boolean; profile?: boolean } = {}) {
+    const { incidents, workspace, repositoryProvider, profiles } = this.#parts;
     this.#require('meta.use', `incident:${incidentId}`);
     const incident = incidents.get(workspace.id, incidentId);
     if (incident.status !== 'reproduced' || !incident.reproduction)
@@ -282,6 +330,8 @@ export class FeedbackUseCases {
         { suggestedAction: `hdp incident reproduce ${incidentId}` },
       );
     if (incident.taskId) throw new HdpError('conflict', `${incidentId} already has task ${incident.taskId}`);
+    if (options.profile && !options.write)
+      throw new HdpError('usage', 'proposing the check for the quality profile changes a file: add --write');
     const check = this.#check(incident);
     const { digest } = incident.reproduction;
     const target = join(check.root, check.path);
@@ -290,21 +340,34 @@ export class FeedbackUseCases {
         'conflict',
         `${check.path} already exists in ${check.repositoryId} with other content`,
       );
-    if (!existsSync(target)) {
-      if (!options.write)
-        throw new HdpError('conflict', `${check.path} is not in ${check.repositoryId} yet`, {
-          issues: ['a task is verified against the check, so the check has to be in the repository'],
-          suggestedAction: `hdp incident contract ${incidentId} --write`,
-        });
-      this.#require('repository.write', `repository:${check.repositoryId}`);
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, check.content);
-      this.#event('incident.status-changed', {
-        incident: incidentId,
-        status: incident.status,
-        checkWritten: true,
+    if (!existsSync(target) && !options.write)
+      throw new HdpError('conflict', `${check.path} is not in ${check.repositoryId} yet`, {
+        issues: ['a task is verified against the check, so the check has to be in the repository'],
+        suggestedAction: `hdp incident contract ${incidentId} --write`,
       });
-      return { incident, written: true, path: check.path };
+    if (options.write) {
+      this.#require('repository.write', `repository:${check.repositoryId}`);
+      const checkWritten = !existsSync(target);
+      // The profile first: if it cannot take the check, nothing is left half written.
+      const profileProposed = options.profile ? this.#proposeInProfile(incident, check) : false;
+      if (checkWritten) {
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, check.content);
+      }
+      if (checkWritten || profileProposed) {
+        this.#event('incident.status-changed', {
+          incident: incidentId,
+          status: incident.status,
+          checkWritten,
+          ...(profileProposed ? { profileCheck: profileCheckId(incident) } : {}),
+        });
+        return {
+          incident,
+          written: true,
+          path: check.path,
+          ...(profileProposed ? { profile: { path: PROFILE_PATH, check: profileCheckId(incident) } } : {}),
+        };
+      }
     }
     const head = await repositoryProvider.head(check.root);
     const committed = head.commitOid
@@ -315,6 +378,19 @@ export class FeedbackUseCases {
         issues: ['a task starts from a commit: a check that is not in it would count as deleted'],
         suggestedAction: `review ${check.path}, commit it, and run: hdp incident contract ${incidentId}`,
       });
+    // A profile that names the check of the incident is a decision somebody is in the middle
+    // of: the task is not created on a profile other than the one the file now describes.
+    const proposal = readProfile(check.root);
+    const inProfile = proposal?.profile.checks.some((item) => item.id === profileCheckId(incident)) ?? false;
+    if (inProfile && profiles.get(workspace.id, check.repositoryId)?.digest !== proposal?.digest)
+      throw new HdpError(
+        'conflict',
+        `${PROFILE_PATH} of ${check.repositoryId} names the check of ${incidentId} and is not approved as it is`,
+        {
+          issues: ['a task is verified with the approved profile, which does not run that check yet'],
+          suggestedAction: `hdp quality approve ${check.repositoryId}`,
+        },
+      );
     const { task } = await this.#deps.createTask({
       specification: parseSpecification({
         id: `INC-${incident.externalId}`.replace(/[^A-Za-z0-9._-]/g, '-'),
@@ -336,8 +412,10 @@ export class FeedbackUseCases {
       incident: incidentId,
       status: updated.status,
       task: task.id,
+      verifiedByProfile: inProfile,
     });
-    return { incident: updated, task, written: false, path: check.path };
+    // Whether the task itself is verified by the check, or only `incident verify` judges it.
+    return { incident: updated, task, written: false, path: check.path, inProfile };
   }
 
   /**

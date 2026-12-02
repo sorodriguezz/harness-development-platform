@@ -35,6 +35,13 @@ export interface ProviderRequest {
   effort?: 'low' | 'medium' | 'high';
   workingDirectory?: string;
   timeoutMs: number;
+  /**
+   * Every token the budgets of the task still allow this call to use, what was reserved for
+   * it included. A provider that runs several model turns inside one call stops between
+   * turns once it has used them; one that runs a single inference is bounded by the
+   * reservation and has no use for it.
+   */
+  maxTotalTokens?: number;
 }
 
 export interface ProviderResponse {
@@ -68,6 +75,11 @@ export interface AdapterCapabilities {
    * two configurations on one run each then says nothing about which is better.
    */
   deterministic: boolean;
+  /**
+   * Where what is sent to the model goes. `external`: it leaves this machine, so what a
+   * workspace does not let out is not sent to it.
+   */
+  location: 'local' | 'external';
   /** Input tokens the adapter adds on its own to every call (measured, not guessed). */
   fixedOverheadTokens: number;
   notes: string[];
@@ -84,8 +96,10 @@ export const STRICT_REQUIRED_CAPABILITIES = [
 export interface ModelProvider {
   readonly id: string;
   capabilities(): AdapterCapabilities;
-  /** Exact input token count when the provider can supply it. */
-  countInputTokens?(request: ProviderRequest): number;
+  /** Exact input token count when the provider can supply it. It may have to ask a service. */
+  countInputTokens?(request: ProviderRequest): number | Promise<number>;
+  /** Whether the provider has what it needs to be called, without calling it. */
+  status?(): { ready: boolean; detail: string };
   invoke(request: ProviderRequest, signal: AbortSignal): Promise<ProviderResponse>;
 }
 

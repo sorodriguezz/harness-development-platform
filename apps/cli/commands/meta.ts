@@ -664,27 +664,41 @@ export const metaCommands: Record<string, Command> = {
     exitCode: ((incident: Incident) => (incident.status === 'reproduced' ? 0 : 9)) as Command['exitCode'],
   },
   'incident contract': {
-    usage: 'hdp incident contract <INCIDENT> [--write]',
+    usage: 'hdp incident contract <INCIDENT> [--write [--profile]]',
     summary:
-      'Create the task whose acceptance is the check passing, once the check is committed. --write puts it in the repository, uncommitted, to be reviewed.',
-    options: { write: { type: 'boolean' } },
+      'Create the task whose acceptance is the check passing, once the check is committed. --write puts it in the repository, uncommitted, to be reviewed; with --profile it is also proposed as a check of the quality profile.',
+    options: { write: { type: 'boolean' }, profile: { type: 'boolean' } },
     run: async (context) =>
       (await context.harness()).feedback.contract(required(context.args[0], 'the incident id'), {
         write: context.values.write === true,
+        profile: context.values.profile === true,
       }),
-    render: ((result: Feedback<'contract'>) =>
-      (result.task
-        ? [
-            `task ${result.task.id} created for ${result.incident.id}: ${result.task.contract.objective}`,
-            `the task cannot change ${result.path}`,
-            `next: hdp run ${result.task.id}, then hdp incident verify ${result.incident.id}`,
-            'the task is verified by the quality profile; add the check to it for a run to be judged by it too',
-          ]
-        : [
-            `${result.path} was written to the repository, uncommitted`,
-            `next: review it, commit it, then: hdp incident contract ${result.incident.id}`,
-          ]
-      ).join('\n')) as Command['render'],
+    render: ((result: Feedback<'contract'>) => {
+      const { incident, path, task } = result;
+      const profile = 'profile' in result ? result.profile : undefined;
+      if (task)
+        return [
+          `task ${task.id} created for ${incident.id}: ${task.contract.objective}`,
+          `the task cannot change ${path}`,
+          `next: hdp run ${task.id}, then hdp incident verify ${incident.id}`,
+          result.inProfile
+            ? 'the approved quality profile runs the check: the run is judged by it too'
+            : 'the task is verified by the quality profile, which does not run the check; only `hdp incident verify` judges the fix by it',
+        ].join('\n');
+      return [
+        `${path} is in the repository, uncommitted`,
+        ...(profile
+          ? [
+              `the check was proposed as "${profile.check}" in ${profile.path}`,
+              'until the defect is fixed, every task of the repository fails that check',
+              `next: review both, commit them, hdp quality approve ${incident.repositoryId}, then: hdp incident contract ${incident.id}`,
+            ]
+          : [
+              `next: review it, commit it, then: hdp incident contract ${incident.id}`,
+              `to have tasks verified by the check as well: hdp incident contract ${incident.id} --write --profile`,
+            ]),
+      ].join('\n');
+    }) as Command['render'],
   },
   'incident verify': {
     usage: 'hdp incident verify <INCIDENT>',

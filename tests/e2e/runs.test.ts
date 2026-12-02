@@ -586,7 +586,8 @@ describe('external agents', () => {
           capabilities.sandboxCompatibility,
           capabilities.tokenCounting,
         ],
-        ['none', 'none', 'none', 'estimated'],
+        // It admits the invocation and can stop it between turns: not each turn before it runs.
+        ['partial', 'none', 'none', 'estimated'],
       );
       const result = await harness.runs.start(taskId, { provider: 'claude-code-agent' });
       assert.deepEqual([result.status, result.stopReason], ['blocked', 'preflight']);
@@ -632,6 +633,62 @@ describe('external agents', () => {
         assert.deepEqual([reservation?.mode, reservation?.provider], ['monitored', 'claude-code-agent']);
       },
     );
+  });
+});
+
+describe('an external agent that keeps going is stopped where the budget of the task ends', () => {
+  const runaway = (turns: number) =>
+    new ClaudeCodeAdapter({
+      agentic: true,
+      command: [process.execPath, FAKE_CLAUDE],
+      env: {
+        ...process.env,
+        FAKE_CLAUDE_MODE: 'turns',
+        FAKE_CLAUDE_TURNS: String(turns),
+        FAKE_CLAUDE_TURN_TOKENS: '4000',
+      },
+    });
+  const consent = 'agents:\n  governance:\n    monitoredConsent: [claude-code-agent]\n';
+
+  it('cuts the invocation between turns instead of learning what it spent at the end', async () => {
+    await using({ harnessYaml: consent, extraProviders: [runaway(12)] }, async ({ harness, taskId }) => {
+      const allowed = harness.budget(taskId).maxTokens;
+      const result = await harness.runs.start(taskId, { provider: 'claude-code-agent' });
+      assert.deepEqual([result.status, result.stopReason], ['blocked', 'budget-exhausted']);
+      assert.match(result.stopDetail ?? '', /stopped after \d+ model turn\(s\)/);
+
+      // Left alone it would have used 48,000 tokens. It was stopped at the first turn that
+      // reached what the task still allowed: the excess is less than one turn.
+      const budget = harness.budget(taskId);
+      const charged = budget.consumedTokens + budget.uncertainTokens;
+      assert.ok(charged < 48_000, `charged ${charged}`);
+      assert.ok(
+        charged >= allowed * 0.85 - 4_000 && charged < allowed + 4_000,
+        `charged ${charged} of ${allowed}`,
+      );
+      assert.equal(charged % 4_000, 0);
+      // It is on record how far it got, as what the agent reported turn by turn.
+      const workspace = result.workspaces.scheduling as string;
+      const reached = charged / 4_000;
+      assert.equal(existsSync(join(workspace, `turn-${reached}.txt`)), true);
+      assert.equal(existsSync(join(workspace, `turn-${reached + 2}.txt`)), false);
+      const [failed] = harness.audit({ taskId, types: ['inference.failed'] });
+      const failure = (failed?.payload ?? {}) as { kind?: string; outcome?: string };
+      assert.deepEqual([failure.kind, failure.outcome], ['budget-cutoff', 'settled-with-reported-usage']);
+      const [reservation] = harness.ledger.listReservations(taskId);
+      assert.equal(reservation?.status, 'settled');
+    });
+  });
+
+  it('lets an invocation that fits in the budget finish, and settles what it reports', async () => {
+    await using({ harnessYaml: consent, extraProviders: [runaway(2)] }, async ({ harness, taskId }) => {
+      await harness.runs.start(taskId, { provider: 'claude-code-agent' });
+      assert.deepEqual(harness.audit({ taskId, types: ['inference.failed'] }), []);
+      const [completed] = harness.audit({ taskId, types: ['inference.completed'] });
+      const payload = (completed?.payload ?? {}) as { totalTokens?: number; modelCalls?: number };
+      // Two turns, each reading 4,000 tokens, plus the output the result reports for both.
+      assert.deepEqual([payload.totalTokens, payload.modelCalls], [2 * 3_990 + 2 * 40, 2]);
+    });
   });
 });
 

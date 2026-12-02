@@ -58,10 +58,13 @@ export class InferenceGateway {
   describeProvider(providerId: string) {
     const provider = this.#mustGetProvider(providerId);
     const capabilities = provider.capabilities();
+    const status = provider.status?.();
     return {
       id: providerId,
       capabilities,
       governance: decideGovernance(providerId, capabilities, this.#deps.governance),
+      // Whether it has what it needs to be called. Absent: it needs nothing it can check.
+      ...(status ? { status } : {}),
     };
   }
 
@@ -109,7 +112,23 @@ export class InferenceGateway {
       ...(request.effort ? { effort: request.effort } : {}),
       ...(request.workingDirectory ? { workingDirectory: request.workingDirectory } : {}),
     };
-    const estimate = estimateInput(provider, providerRequest, this.#deps.estimation);
+    let estimate: Awaited<ReturnType<typeof estimateInput>>;
+    try {
+      estimate = await estimateInput(provider, providerRequest, this.#deps.estimation);
+    } catch (error) {
+      // The input could not be counted: nothing was reserved and nothing was sent to infer.
+      const failure = error instanceof ProviderError ? error : new ProviderError('api-error', String(error));
+      journal.append({
+        ...eventBase,
+        type: 'inference.rejected',
+        payload: { provider: providerId, reason: failure.message, kind: failure.kind },
+      });
+      throw new HdpError('provider-error', `${providerId}: ${failure.message}`, {
+        provider: providerId,
+        kind: failure.kind,
+        reservation: 'none',
+      });
+    }
 
     const { reservation, replayed } = ledger.reserveAtomic({
       workspaceId,
@@ -139,6 +158,17 @@ export class InferenceGateway {
         },
       );
     }
+
+    // What the budgets still allow beyond this reservation: a provider that runs several
+    // turns inside the call is told where to stop, instead of being found out afterwards.
+    const room = budgetIds.map((id) => {
+      const state = ledger.getState(id);
+      return request.phase === 'finalization'
+        ? state.availableTokens
+        : state.availableBeforeFinalizationTokens;
+    });
+    if (room.length > 0)
+      providerRequest.maxTotalTokens = reservation.reservedTokens + Math.max(0, Math.min(...room));
 
     const correlated = { ...eventBase, correlationId: reservation.id };
     journal.append({
@@ -197,7 +227,12 @@ export class InferenceGateway {
           outcome,
         },
       });
-      const code = failure.kind === 'cancelled' ? 'cancelled' : 'provider-error';
+      const code =
+        failure.kind === 'cancelled'
+          ? 'cancelled'
+          : failure.kind === 'budget-cutoff'
+            ? 'budget-exhausted'
+            : 'provider-error';
       throw new HdpError(code, `${providerId}: ${failure.message}`, {
         provider: providerId,
         kind: failure.kind,

@@ -8,6 +8,7 @@ import { ClaudeCodeAdapter } from '../../adapters/agents/claude-code/index.ts';
 import { LocalChangeHost } from '../../adapters/change-hosts/index.ts';
 import { GitRepositoryProvider } from '../../adapters/git/index.ts';
 import { EndOfLifeDateSource, FileLifecycleSource } from '../../adapters/lifecycle/index.ts';
+import { AnthropicApiProvider } from '../../adapters/models/anthropic-api/index.ts';
 import {
   type NativeGovernedOptions,
   NativeGovernedProvider,
@@ -446,9 +447,17 @@ type ModelSettings = { default?: string | undefined; effort?: 'low' | 'medium' |
 
 function defaultProviders(env: NodeJS.ProcessEnv, models: Record<string, ModelSettings>): ModelProvider[] {
   const claude = models['claude-code'];
+  const api = models['anthropic-api'];
   const agent = models['claude-code-agent'] ?? claude;
   return [
     new NativeGovernedProvider(nativeGovernedOptions(env)),
+    // Listed always, callable only with a key: nothing is sent to it unless a task names it.
+    new AnthropicApiProvider({
+      apiKey: env.ANTHROPIC_API_KEY,
+      baseUrl: env.ANTHROPIC_BASE_URL,
+      defaultModel: api?.default,
+      effort: api?.effort,
+    }),
     new ClaudeCodeAdapter({
       env,
       ...(claude?.default ? { defaultModel: claude.default } : {}),

@@ -29,6 +29,27 @@ export function parseNamespace(text: string): Namespace {
   return { scope: scope as MemoryScope, id };
 }
 
+export const GLOBAL_NAMESPACE: Namespace = { scope: 'global', id: 'global' };
+
+/**
+ * Namespaces a task may read memory from: its own, those of its repositories and systems,
+ * the user's, and what is kept for everyone. Whether each may be read is the caller's to ask.
+ */
+export function taskNamespaces(task: {
+  taskId: Id;
+  repositories: Id[];
+  systemIds: Id[];
+  userId: Id;
+}): Namespace[] {
+  return [
+    { scope: 'task', id: task.taskId },
+    ...[...new Set(task.repositories)].sort().map((id): Namespace => ({ scope: 'repository', id })),
+    ...task.systemIds.map((id): Namespace => ({ scope: 'system', id })),
+    { scope: 'user', id: task.userId },
+    GLOBAL_NAMESPACE,
+  ];
+}
+
 /** How far a scope reaches. A record only moves to a scope that reaches further. */
 const BREADTH: Record<MemoryScope, number> = {
   task: 0,
@@ -41,9 +62,11 @@ const BREADTH: Record<MemoryScope, number> = {
   language: 5,
   global: 6,
 };
-const CLASSIFICATIONS = ['public', 'internal', 'confidential', 'restricted'];
+export const CLASSIFICATIONS = ['public', 'internal', 'confidential', 'restricted'] as const;
+export type Classification = (typeof CLASSIFICATIONS)[number];
+const sensitivity = (classification: string) => CLASSIFICATIONS.indexOf(classification as Classification);
 /** The most sensitive classification a scope may hold. */
-const CEILING: Record<MemoryScope, string> = {
+const CEILING: Record<MemoryScope, Classification> = {
   task: 'restricted',
   module: 'restricted',
   repository: 'restricted',
@@ -94,11 +117,11 @@ export class MemoryStore {
    */
   record(input: RecordInput): MemoryRecord {
     const classification = input.classification ?? 'internal';
-    if (!CLASSIFICATIONS.includes(classification))
+    if (sensitivity(classification) < 0)
       throw new HdpError('usage', `unknown classification "${classification}"`, {
         issues: [`one of: ${CLASSIFICATIONS.join(', ')}`],
       });
-    if (CLASSIFICATIONS.indexOf(classification) > CLASSIFICATIONS.indexOf(CEILING[input.namespace.scope]))
+    if (sensitivity(classification) > sensitivity(CEILING[input.namespace.scope]))
       throw new HdpError(
         'governance-rejected',
         `a ${classification} record cannot be kept in the ${input.namespace.scope} scope`,
@@ -231,20 +254,38 @@ export class MemoryStore {
     );
   }
 
-  /** Verified records of the namespaces that mention the terms of the query, best first. */
-  search(workspaceId: Id, namespaces: Namespace[], query: string, limit = 5): MemoryRecord[] {
+  /**
+   * Verified records of the namespaces that mention the terms of the query, best first, with
+   * how many of the terms each one mentions.
+   */
+  rank(
+    workspaceId: Id,
+    namespaces: Namespace[],
+    query: string,
+    options: { limit?: number; categories?: readonly MemoryCategory[] } = {},
+  ): { record: MemoryRecord; hits: number; of: number }[] {
     const wanted = terms(query);
     if (wanted.length === 0) return [];
     return this.visible(workspaceId, namespaces)
+      .filter((record) => !options.categories || options.categories.includes(record.category))
       .map((record) => {
         const have = terms(`${record.summary}\n${this.content(record)}`);
         const hits = wanted.filter((term) => have.some((candidate) => sameWord(candidate, term))).length;
-        return { record, hits };
+        return { record, hits, of: wanted.length };
       })
       .filter((entry) => entry.hits > 0)
       .sort((a, b) => b.hits - a.hits || a.record.id.localeCompare(b.record.id))
-      .slice(0, limit)
-      .map((entry) => entry.record);
+      .slice(0, options.limit ?? 5);
+  }
+
+  search(workspaceId: Id, namespaces: Namespace[], query: string, limit = 5): MemoryRecord[] {
+    return this.rank(workspaceId, namespaces, query, { limit }).map((entry) => entry.record);
+  }
+
+  /** Whether a record is no more sensitive than the classification given. */
+  static within(record: MemoryRecord, ceiling: Classification): boolean {
+    const level = sensitivity(record.classification);
+    return level >= 0 && level <= sensitivity(ceiling);
   }
 
   /** A candidate becomes verified when something outside it supports it. */
@@ -286,7 +327,7 @@ export class MemoryStore {
         'usage',
         `${target.scope} does not reach further than ${record.scope}; that is not a promotion`,
       );
-    if (CLASSIFICATIONS.indexOf(record.classification) > CLASSIFICATIONS.indexOf(CEILING[target.scope]))
+    if (sensitivity(record.classification) > sensitivity(CEILING[target.scope]))
       throw new HdpError(
         'governance-rejected',
         `${id} is ${record.classification}: the ${target.scope} scope holds at most ${CEILING[target.scope]} records`,

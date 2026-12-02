@@ -205,6 +205,18 @@ const harnessConfigSchema = z.looseObject({
       mapTokens: z.number().int().min(0).default(400),
       /** Outputs larger than this are offloaded to the artifact store and excerpted. */
       maxInlineTokens: z.number().int().min(1).default(400),
+      /**
+       * Verified memory given to a task about what it is doing: how many records at most,
+       * how many tokens in all, and the most sensitive classification that is sent to a
+       * model. `maxRecords: 0` gives none.
+       */
+      memory: z
+        .object({
+          maxRecords: z.number().int().min(0).max(20).default(3),
+          maxTokens: z.number().int().min(0).default(600),
+          maxClassification: z.enum(['public', 'internal', 'confidential', 'restricted']).default('internal'),
+        })
+        .prefault({}),
     })
     .prefault({}),
   technology: z
@@ -282,6 +294,11 @@ const harnessConfigSchema = z.looseObject({
         .looseObject({
           /** `reflective` is built in. Any other name must be provided by an adapter. */
           provider: z.string().min(1).default('reflective'),
+          /**
+           * Lets the optimizer send what was learned (objectives, findings, how runs ended)
+           * to a model that runs outside this machine.
+           */
+          allowExternalModel: z.boolean().default(false),
           objectives: z
             .record(z.string(), z.enum(['maximize', 'minimize']))
             .default({ correctness: 'maximize', totalTokens: 'minimize' }),
@@ -420,7 +437,7 @@ const IMPLEMENTED: Record<string, '*' | string[]> = {
   quality: ['profiles'],
   governance: ['protectedPaths'],
   extensions: ['plugins'],
-  context: ['budgetByTier', 'maxSymbols', 'mapTokens', 'maxInlineTokens'],
+  context: ['budgetByTier', 'maxSymbols', 'mapTokens', 'maxInlineTokens', 'memory'],
   technology: [
     'mode',
     'registry',
@@ -436,11 +453,30 @@ const IMPLEMENTED: Record<string, '*' | string[]> = {
   ],
 };
 
+/**
+ * Sections further down whose keys are all known. A key of one of them that is not listed
+ * has no effect, and is reported as such instead of being accepted in silence.
+ */
+const IMPLEMENTED_WITHIN: Record<string, string[]> = {
+  'skills.optimization': [
+    'provider',
+    'allowExternalModel',
+    'objectives',
+    'trainingBudget',
+    'dataset',
+    'minTokenSaving',
+    'repetitions',
+  ],
+  'skills.optimization.trainingBudget': ['maxTokens'],
+  'skills.optimization.dataset': ['seed', 'holdoutRatio', 'validationRatio', 'minHoldout', 'minTrain'],
+  'context.memory': ['maxRecords', 'maxTokens', 'maxClassification'],
+};
+
 export interface LoadedHarnessConfig {
   config: HarnessConfig;
   /** Path of the file the configuration came from, if any. */
   path?: string;
-  /** Top-level sections present in the file that MVP 1 does not implement. */
+  /** Sections and keys present in the file that have no effect: nothing implements them. */
   notImplemented: string[];
 }
 
@@ -460,6 +496,14 @@ export function parseHarnessConfig(raw: unknown, path?: string): LoadedHarnessCo
       for (const child of Object.keys(value))
         if (!known.includes(child)) notImplemented.push(`${key}.${child}`);
     }
+  }
+  for (const [section, known] of Object.entries(IMPLEMENTED_WITHIN)) {
+    let value: unknown = raw;
+    for (const part of section.split('.'))
+      value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    for (const child of Object.keys(value))
+      if (!known.includes(child)) notImplemented.push(`${section}.${child}`);
   }
   notImplemented.sort();
   return path ? { config: result.data, path, notImplemented } : { config: result.data, notImplemented };

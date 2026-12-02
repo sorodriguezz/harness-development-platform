@@ -4,5 +4,9 @@ export {
   type ClaudeCodeOptions,
   type ClaudeCodeResult,
   mapUsage,
+  type ObservedTurn,
+  observedTurn,
+  observedUsage,
   parseResult,
+  parseStream,
 } from './adapter.ts';

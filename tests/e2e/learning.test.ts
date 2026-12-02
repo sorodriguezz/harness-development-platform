@@ -698,6 +698,49 @@ describe('MVP 11 — a comparison is repeated before it is believed', () => {
   });
 });
 
+describe('MVP 11 — what was learned is not sent out of this machine unless the workspace says so', () => {
+  /** The scripted model, declared as one that runs somewhere else. */
+  const elsewhere = (ws: LearningWorkspace) => ({
+    id: ws.provider.id,
+    capabilities: () => ({ ...ws.provider.capabilities(), location: 'external' as const }),
+    countInputTokens: (request: ProviderRequest) => ws.provider.countInputTokens(request),
+    invoke: (request: ProviderRequest, signal: AbortSignal) => ws.provider.invoke(request, signal),
+  });
+
+  it('refuses to optimize with an external model, and optimizes once it is allowed', async () => {
+    const ws = await makeLearningWorkspace({ repositories: { rules: { functions: five('easy') } } });
+    try {
+      await ws.open({ providers: [elsewhere(ws)] });
+      ws.harness.learning.allow('rules', 'system');
+      for (const name of Object.keys(five('easy'))) await ws.attempt('rules', name);
+      ws.harness.learning.collect();
+      ws.optimizer.answer = answer(SHORTER_BODY);
+
+      const asked = ws.requests.length;
+      const tasks = ws.harness.listTasks().length;
+      await assert.rejects(
+        ws.harness.learning.optimize(SKILL_ID),
+        isError('governance-rejected', /outside this machine .*allowExternalModel is false/),
+      );
+      // Nothing was sent, nothing was spent and no task was opened for it.
+      assert.equal(ws.requests.length, asked);
+      assert.equal(ws.harness.listTasks().length, tasks);
+      assert.equal(ws.harness.learning.budget().consumedTokens, 0);
+      assert.equal(ws.harness.learning.versions(SKILL_ID).length, 1);
+
+      ws.configure({ allowExternalModel: true });
+      await ws.open({ providers: [elsewhere(ws)] });
+      const { candidate } = await ws.harness.learning.optimize(SKILL_ID);
+      assert.equal(candidate.status, 'candidate');
+      assert.ok(
+        ws.requests.at(-1)?.prompt.includes(OPTIMIZER) || ws.requests.at(-1)?.system?.includes(OPTIMIZER),
+      );
+    } finally {
+      ws.dispose();
+    }
+  });
+});
+
 describe('MVP 11 — a new version of a technology invalidates only what stands on it', () => {
   let ws: LearningWorkspace;
   const PAD = 'npm:left-pad';
@@ -1087,6 +1130,147 @@ describe('MVP 11 — a new version of a technology invalidates only what stands 
       [['modern', 'system']],
     );
     assert.equal((await ws.hdp(['learning', 'revoke', 'modern'])).code, 0);
+  });
+});
+
+describe('MVP 11 — what was verified earlier reaches the task it is about, and nothing else does', () => {
+  let ws: LearningWorkspace;
+  let taskId: string;
+  const ids: Record<string, string> = {};
+  const ORDER = 'Equal items keep the order they had in the list that was copied.';
+
+  before(async () => {
+    ws = await makeLearningWorkspace({
+      repositories: {
+        modern: { functions: { byAge: 'easy' } },
+        legacy: { functions: { byAge: 'easy' } },
+        sealed: { functions: {}, granted: false },
+      },
+    });
+    const { harness } = ws;
+    const remember = (
+      key: string,
+      namespace: string,
+      summary: string,
+      content: string,
+      options: {
+        verified?: boolean;
+        classification?: string;
+        category?: 'fact' | 'decision' | 'procedure';
+      } = {},
+    ) => {
+      const record = harness.learning.remember({
+        namespace,
+        category: options.category ?? 'fact',
+        summary,
+        content,
+        ...(options.classification ? { classification: options.classification } : {}),
+      });
+      if (options.verified !== false) harness.learning.verifyMemory(record.id, ['adr:12']);
+      ids[key] = record.id;
+    };
+    remember('order', 'repository:modern', 'Ascending order of a list is stable', ORDER, {
+      category: 'decision',
+    });
+    remember(
+      'mine',
+      `user:${harness.user}`,
+      'Copy a list before putting it in order',
+      'Never sort in place.',
+      {
+        category: 'procedure',
+      },
+    );
+    // Not verified: somebody wrote it down, nothing supports it yet.
+    remember(
+      'unverified',
+      'repository:modern',
+      'Ascending order of a list uses the locale',
+      'UNVERIFIED-NOTE',
+      {
+        verified: false,
+      },
+    );
+    // Of another repository: the task does not touch it.
+    remember('elsewhere', 'repository:legacy', 'Ascending order of a list copy', 'ELSEWHERE-NOTE');
+    // More sensitive than what this workspace lets a model be sent.
+    remember('sensitive', 'repository:modern', 'Ascending order of the list of customers', 'SENSITIVE-NOTE', {
+      classification: 'confidential',
+    });
+    // One word in common with the task ("src") is not being about the same thing.
+    remember('unrelated', 'repository:modern', 'Widths are constants', 'Widths live in src/widths.js');
+    taskId = (await harness.createTask({ specification: specificationOf('modern', 'byAge') })).task.id;
+  });
+  after(() => ws.dispose());
+
+  const assembled = async () => {
+    const { bundle } = await ws.harness.context.assemble(taskId);
+    const [event] = ws.harness.audit({ taskId, types: ['context.assembled'] }).slice(-1);
+    const payload = event?.payload as { memory: string[]; memoryWithheld: number };
+    return {
+      bundle,
+      items: bundle.items.filter((entry) => entry.kind === 'memory'),
+      memory: payload.memory,
+      withheld: payload.memoryWithheld,
+    };
+  };
+
+  it('a task is given the verified records of its own namespaces that are about what it does', async () => {
+    const { bundle, items, memory, withheld } = await assembled();
+    assert.deepEqual(
+      items.map((entry) => [entry.id, entry.level, entry.protected]),
+      [
+        [`memory:${ids.order}`, 'C3', false],
+        [`memory:${ids.mine}`, 'C6', false],
+      ],
+    );
+    // It is read as something remembered, with where it comes from: not as a rule.
+    assert.ok(
+      bundle.body.includes(
+        `## Remembered, not a rule: decision ${ids.order} of repository:modern\nAscending order of a list is stable\n${ORDER}\nSources: adr:12`,
+      ),
+    );
+    assert.equal(bundle.system.includes(ORDER), false);
+    for (const absent of ['UNVERIFIED-NOTE', 'ELSEWHERE-NOTE', 'SENSITIVE-NOTE', 'src/widths.js'])
+      assert.equal(JSON.stringify(bundle).includes(absent), false, absent);
+    // What reached the model is on record, and so is that something was kept from it.
+    assert.deepEqual([memory, withheld], [[ids.order, ids.mine], 1]);
+  });
+
+  it('it is what the model is sent when the task runs', async () => {
+    const before_ = ws.requests.length;
+    const run = await ws.harness.runs.start(taskId);
+    assert.deepEqual([run.status, run.attempts.at(-1)?.verificationStatus], ['completed', 'passed']);
+    const sent = ws.requests.slice(before_).map((request) => `${request.system ?? ''}\n${request.prompt}`);
+    assert.ok(sent.length > 0);
+    assert.ok(sent.every((text) => text.includes(ORDER)));
+    assert.ok(sent.every((text) => !text.includes('SENSITIVE-NOTE') && !text.includes('ELSEWHERE-NOTE')));
+  });
+
+  it('a record that stops being verified stops being given', async () => {
+    ws.harness.learning.invalidateMemory(ids.mine ?? '', 'sorting in place is fine for a copy');
+    assert.deepEqual((await assembled()).memory, [ids.order]);
+  });
+
+  it('memory has its own budget, and the workspace decides how sensitive what is sent may be', async () => {
+    const withMemory = async (memory: Record<string, unknown>) => {
+      ws.configure(undefined, { context: { memory } });
+      await ws.open();
+      return assembled();
+    };
+    // Allowed to: the confidential record is given as well.
+    assert.deepEqual(
+      [(await withMemory({ maxClassification: 'confidential' })).memory, (await assembled()).withheld],
+      [[ids.order, ids.sensitive], 0],
+    );
+    // One record at most: the one that says most about the task.
+    assert.deepEqual((await withMemory({ maxRecords: 1 })).memory, [ids.order]);
+    // Too few tokens for any of them: none is cut to fit.
+    const tight = await withMemory({ maxTokens: 5 });
+    assert.deepEqual([tight.memory, tight.items], [[], []]);
+    // Turned off.
+    const off = await withMemory({ maxRecords: 0 });
+    assert.deepEqual([off.memory, off.withheld], [[], 0]);
   });
 });
 

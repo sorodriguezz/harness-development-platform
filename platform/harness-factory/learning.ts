@@ -47,7 +47,7 @@ import {
   versionsOf,
   versionsValue,
 } from '../../learning/knowledge-graph/index.ts';
-import { namespaceKey, parseNamespace } from '../../learning/memory/index.ts';
+import { namespaceKey, parseNamespace, taskNamespaces } from '../../learning/memory/index.ts';
 import { ReflectiveSkillOptimizer, validateProposal } from '../../learning/optimizer/index.ts';
 import { readSkill, type Skill, skillFromFiles } from '../../learning/skills/index.ts';
 import { repositoryPath } from '../../systems/workspace/index.ts';
@@ -93,7 +93,6 @@ export const NOT_A_MEASUREMENT: StopReason[] = [
   'cancelled',
 ];
 /** The namespace every task may read. */
-const GLOBAL: Namespace = { scope: 'global', id: 'global' };
 
 export const mandatoryNotPassed = (report: VerificationReport | undefined): string[] =>
   [
@@ -583,6 +582,21 @@ export class LearningUseCases {
       });
     const baseline = this.#installed(skill);
     const { dataset, excluded } = this.#datasetFor(skill);
+    // The optimizer reads what was learned: objectives, findings, how runs ended. Allowing a
+    // repository to be learned from does not allow that to be sent out of this machine (K-07).
+    const provider = loadedConfig.config.agents.default;
+    if (
+      !config.allowExternalModel &&
+      this.#parts.gateway.describeProvider(provider).capabilities.location !== 'local'
+    )
+      throw new HdpError(
+        'governance-rejected',
+        `the optimizer would send what was learned from ${dataset.train.length} scenario(s) to ${provider}, which runs outside this machine`,
+        {
+          issues: ['skills.optimization.allowExternalModel is false'],
+          suggestedAction: 'set skills.optimization.allowExternalModel to true to allow it',
+        },
+      );
     const split: DatasetSplit = {
       digest: dataset.digest,
       train: dataset.train.map((scenario) => scenario.key),
@@ -1381,17 +1395,13 @@ export class LearningUseCases {
   /** Namespaces a task may read memory from: its own, its repositories and systems, the user's. */
   namespacesOf(taskId: Id): Namespace[] {
     const { tasks, user } = this.#parts;
-    const task = tasks.get(taskId);
-    const { scope, systemIds } = task.contract;
-    return [
-      { scope: 'task', id: taskId },
-      ...[...new Set([...scope.read, ...scope.write, ...scope.verify])]
-        .sort()
-        .map((id): Namespace => ({ scope: 'repository', id })),
-      ...systemIds.map((id): Namespace => ({ scope: 'system', id })),
-      { scope: 'user', id: user },
-      GLOBAL,
-    ];
+    const { scope, systemIds } = tasks.get(taskId).contract;
+    return taskNamespaces({
+      taskId,
+      repositories: [...scope.read, ...scope.write, ...scope.verify],
+      systemIds,
+      userId: user,
+    });
   }
 
   /**

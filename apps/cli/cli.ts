@@ -204,7 +204,7 @@ async function doctor(context: Context) {
     enforcement: workspace.config.enforcement,
     defaultProvider: workspace.config.defaultProvider,
     providers: harness.gateway.providerIds().map((id) => {
-      const { governance, capabilities } = harness.gateway.describeProvider(id);
+      const { governance, capabilities, status } = harness.gateway.describeProvider(id);
       return {
         id,
         admitted: governance.admitted,
@@ -212,6 +212,8 @@ async function doctor(context: Context) {
         reason: governance.reason,
         missingForStrict: governance.missing,
         fixedOverheadTokens: capabilities.fixedOverheadTokens,
+        location: capabilities.location,
+        ...(status ? { ready: status.ready, status: status.detail } : {}),
       };
     }),
     notImplementedConfigSections: workspace.config.notImplemented,
@@ -256,13 +258,14 @@ const CORE_COMMANDS: Record<string, Command> = {
         ]),
         '',
         table(
-          ['provider', 'admitted', 'mode', 'missing for strict', 'reason'],
+          ['provider', 'admitted', 'mode', 'model runs', 'missing for strict', 'reason'],
           result.providers.map((provider) => [
             provider.id,
             provider.admitted ? 'yes' : 'NO',
             provider.mode,
+            provider.location === 'local' ? 'here' : 'outside this machine',
             provider.missingForStrict.join(', ') || '-',
-            provider.reason,
+            'status' in provider ? `${provider.reason}; ${provider.status}` : provider.reason,
           ]),
         ),
         ...(result.notImplementedConfigSections.length
