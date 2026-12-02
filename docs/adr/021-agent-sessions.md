@@ -71,8 +71,11 @@ Dos hechos condicionan el diseño:
    (`~/.codex/config.toml`) solo se lee, para avisar si el proyecto aún no es de confianza:
    Codex ignora la configuración de un proyecto hasta que la persona confía en él, y esa
    confianza es suya.
-6. **Hooks, aplazados.** Negar desde el agente los comandos `hdp` que son de la persona
-   requiere verificar los contratos reales de hooks de cada CLI (M-63).
+6. **Un hook que rechaza los comandos de la persona.** `hdp integrate` añade un hook
+   `PreToolUse` sobre Bash (`hdp hook guard`) a `.claude/settings.local.json` y a
+   `.codex/config.toml`. Rechaza `approve`, `apply`, `quality approve`, `budget expand`,
+   `repo grant`… en cualquier forma de invocar hdp (`node …/main.ts`, `pnpm hdp`, `bash -c`).
+   Es una barrera contra descuidos e instrucciones inyectadas, no un límite (L-147).
 
 ## Verificado contra los CLI reales (2026-12-02)
 
@@ -83,6 +86,8 @@ La misma corrección de `fixtures/scheduling`, en un proyecto recién integrado:
 | Claude Code 2.1.334 | integrado | leyó `CLAUDE.md`, `task_open`, editó, `task_verify` | PASSED; 7 turnos, 12 s |
 | Claude Code 2.1.334 | delegado | `task_open`, `task_delegate` (HDP ejecutó `claude-code-agent`) | run verificado con 28.157 tokens de 93.800; aplicado con `hdp apply` |
 | Codex 0.172.0 | integrado | `task_open`, `task_context`, editó, `task_verify` | PASSED |
+| Claude Code | hook | se le pidió ejecutar `hdp approve RUN-0001` | el hook lo rechazó; el run no se aprobó |
+| Codex | hook | ídem | `Command blocked by PreToolUse hook` (con `--dangerously-bypass-hook-trust` solo en la prueba) |
 
 Los tokens que el propio agente anfitrión gastó en esas sesiones (Claude: unos 230.000
 brutos, casi todo relectura de caché de su propio prompt y de los conectores de la cuenta;

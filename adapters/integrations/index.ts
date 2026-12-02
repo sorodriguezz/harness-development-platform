@@ -1,6 +1,7 @@
 export {
   CLAUDE_SERVER_NAME,
   CLAUDE_TOOLS_RULE,
+  type ClaudeSettingsOptions,
   claudeMcpJsonWith,
   claudeMcpJsonWithout,
   claudeServerConfigured,

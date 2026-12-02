@@ -78,17 +78,46 @@ export function claudeMcpJsonWithout(existing: string): string | undefined {
   return render({ ...document, mcpServers: servers });
 }
 
-/** The person's settings with the server accepted and its tools allowed. */
-export function claudeSettingsWith(existing: string | undefined): string {
+export interface ClaudeSettingsOptions {
+  /** Accept the server and let its tools run without asking. */
+  allowTools: boolean;
+  /** The command of the PreToolUse hook that refuses what is the person's. */
+  guardCommand: string;
+}
+
+/** Marks the hook entries this integration wrote, so they can be told from the person's. */
+const GUARD_MARK = ' hook guard';
+const isOurs = (entry: unknown): boolean =>
+  typeof entry === 'object' &&
+  entry !== null &&
+  listAt(entry as Json, 'hooks').some(
+    (hook) =>
+      typeof (hook as Json)?.command === 'string' && String((hook as Json).command).includes(GUARD_MARK),
+  );
+
+/** The person's settings with the server accepted, its tools allowed and the guard hook in. */
+export function claudeSettingsWith(existing: string | undefined, options: ClaudeSettingsOptions): string {
   const document = parseObject(existing, '.claude/settings.local.json');
   const permissions = objectAt(document, 'permissions');
+  const hooks = objectAt(document, 'hooks');
+  const ours = {
+    matcher: 'Bash',
+    hooks: [{ type: 'command', command: options.guardCommand, timeout: 10 }],
+  };
   return render({
     ...document,
-    permissions: {
-      ...permissions,
-      allow: [...new Set([...listAt(permissions, 'allow'), CLAUDE_TOOLS_RULE])],
-    },
-    enabledMcpjsonServers: [...new Set([...listAt(document, 'enabledMcpjsonServers'), CLAUDE_SERVER_NAME])],
+    ...(options.allowTools
+      ? {
+          permissions: {
+            ...permissions,
+            allow: [...new Set([...listAt(permissions, 'allow'), CLAUDE_TOOLS_RULE])],
+          },
+          enabledMcpjsonServers: [
+            ...new Set([...listAt(document, 'enabledMcpjsonServers'), CLAUDE_SERVER_NAME]),
+          ],
+        }
+      : {}),
+    hooks: { ...hooks, PreToolUse: [...listAt(hooks, 'PreToolUse').filter((entry) => !isOurs(entry)), ours] },
   });
 }
 
@@ -101,6 +130,13 @@ export function claudeSettingsWithout(existing: string): string | undefined {
     if (key === 'enabledMcpjsonServers') {
       const enabled = listAt(document, key).filter((name) => name !== CLAUDE_SERVER_NAME);
       if (enabled.length) result[key] = enabled;
+    } else if (key === 'hooks') {
+      const hooks: Json = {};
+      for (const [event, entries] of Object.entries(objectAt(document, key))) {
+        const kept = Array.isArray(entries) ? entries.filter((entry) => !isOurs(entry)) : entries;
+        if (!Array.isArray(kept) || kept.length) hooks[event] = kept;
+      }
+      if (Object.keys(hooks).length) result[key] = hooks;
     } else if (key === 'permissions') {
       const permissions: Json = {};
       for (const [name, rules] of Object.entries(objectAt(document, key))) {

@@ -76,6 +76,9 @@ const AGENT_PROVIDERS: Record<IntegrationAgent, { default: string; runs: string 
   'claude-code': { default: 'claude-code', runs: 'claude-code-agent' },
   codex: { default: 'codex', runs: 'codex-agent' },
 };
+/** The hook command: this installation of hdp, quoted for a shell, and the guard. */
+const guardCommand = (command: string[]): string =>
+  `${command.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(' ')} hook guard`;
 const CLAUDE_MCP = '.mcp.json';
 const CLAUDE_SETTINGS = '.claude/settings.local.json';
 const CLAUDE_MD = 'CLAUDE.md';
@@ -268,18 +271,23 @@ export class IntegrationUseCases {
 
     if (agent === 'claude-code') {
       planned.push([CLAUDE_MCP, claudeMcpJsonWith(this.#read(CLAUDE_MCP), command, environment)]);
+      // Start from the person's settings without what an earlier run added, then add it again.
       const settings = this.#read(CLAUDE_SETTINGS);
-      if (!options.ask) planned.push([CLAUDE_SETTINGS, claudeSettingsWith(settings)]);
-      else {
-        if (settings !== undefined) planned.push([CLAUDE_SETTINGS, claudeSettingsWithout(settings)]);
+      const base = settings === undefined ? undefined : claudeSettingsWithout(settings);
+      planned.push([
+        CLAUDE_SETTINGS,
+        claudeSettingsWith(base, { allowTools: !options.ask, guardCommand: guardCommand(options.command) }),
+      ]);
+      if (options.ask)
         notes.push('Claude Code will ask before it starts the server and before each of its tools.');
-      }
+      notes.push('A hook refuses, in that session, the `hdp` commands that are decisions of the person.');
     } else {
       planned.push([
         CODEX_CONFIG,
         codexConfigWith(this.#read(CODEX_CONFIG), command, {
           approveTools: options.ask !== true,
           environment,
+          guardCommand: guardCommand(options.command),
         }),
       ]);
       if (!codexTrusts(this.#codexUserConfig(), this.#root))
@@ -287,6 +295,9 @@ export class IntegrationUseCases {
           `Codex reads ${CODEX_CONFIG} only in a project you have trusted: start \`codex\` here once and accept, or run \`codex exec --trust\`.`,
         );
       if (options.ask) notes.push('Codex will ask before each tool of the server.');
+      notes.push(
+        'A hook refuses, in that session, the `hdp` commands that are decisions of the person. Codex asks you to trust a project hook the first time: review it and accept.',
+      );
     }
 
     const instructions = this.#instructionFile(agent);

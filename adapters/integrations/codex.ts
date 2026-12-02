@@ -17,6 +17,8 @@ export interface CodexServerOptions {
   approveTools: boolean;
   /** Variables the server is started with. Codex passes few of its own to a server. */
   environment?: Record<string, string>;
+  /** The command of the PreToolUse hook that refuses what is the person's. */
+  guardCommand?: string;
 }
 
 export function codexServerConfigured(config: string | undefined): boolean {
@@ -48,6 +50,18 @@ export function codexConfigWith(
           `env = { ${Object.entries(options.environment ?? {})
             .map(([name, value]) => `${name} = ${JSON.stringify(value)}`)
             .join(', ')} }`,
+        ]
+      : []),
+    ...(options.guardCommand
+      ? [
+          '',
+          '[[hooks.PreToolUse]]',
+          'matcher = "^Bash$"',
+          '',
+          '[[hooks.PreToolUse.hooks]]',
+          'type = "command"',
+          `command = ${JSON.stringify(options.guardCommand)}`,
+          'timeout = 10',
         ]
       : []),
     TOML_BLOCK.end,

@@ -2,6 +2,7 @@
 // files of the project that can be read, keeps what was the person's, and takes out exactly
 // what it put in.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -79,10 +80,26 @@ describe('hdp integrate claude-code', () => {
         // The agent starts the server; it must find the state the person's shell uses.
         env: { HDP_STATE_DIR: stateDir },
       });
-      assert.deepEqual(JSON.parse(read('.claude/settings.local.json') ?? ''), {
-        permissions: { allow: ['mcp__hdp'] },
-        enabledMcpjsonServers: ['hdp'],
-      });
+      const settings = JSON.parse(read('.claude/settings.local.json') ?? '');
+      assert.deepEqual(settings.permissions, { allow: ['mcp__hdp'] });
+      assert.deepEqual(settings.enabledMcpjsonServers, ['hdp']);
+      assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash');
+      // The hook is this installation of hdp, and it answers the way Claude Code reads.
+      const hook = settings.hooks.PreToolUse[0].hooks[0].command as string;
+      const guard = (command: string) =>
+        new Promise<string>((resolve) => {
+          const child = spawn('/bin/sh', ['-c', hook], { cwd: root, env: process.env });
+          let out = '';
+          child.stdout.on('data', (chunk) => {
+            out += chunk;
+          });
+          child.on('close', () => resolve(out));
+          child.stdin.end(JSON.stringify({ tool_name: 'Bash', tool_input: { command } }));
+        });
+      const refused = JSON.parse(await guard('hdp approve RUN-0001'));
+      assert.equal(refused.hookSpecificOutput.permissionDecision, 'deny');
+      assert.match(refused.hookSpecificOutput.permissionDecisionReason, /decision of the person/);
+      assert.equal(await guard('hdp verify TASK-0001'), '');
       const instructions = read('CLAUDE.md') ?? '';
       assert.match(instructions, /^<!-- hdp:begin/);
       assert.match(
@@ -158,7 +175,8 @@ describe('hdp integrate claude-code', () => {
   it('with --ask leaves it to Claude Code to ask before each tool', () =>
     using({}, async ({ read, hdp }) => {
       const result = await hdp('integrate', 'claude-code', '--ask');
-      assert.equal(read('.claude/settings.local.json'), undefined);
+      const asking = JSON.parse(read('.claude/settings.local.json') ?? '');
+      assert.deepEqual(Object.keys(asking), ['hooks']);
       assert.ok(read('.mcp.json'));
       assert.match(
         result.json.notes.join('\n'),
@@ -166,9 +184,9 @@ describe('hdp integrate claude-code', () => {
       );
       // Asked for after having allowed them, it takes the allowance back.
       await hdp('integrate', 'claude-code');
-      assert.ok(read('.claude/settings.local.json'));
+      assert.ok(JSON.parse(read('.claude/settings.local.json') ?? '').permissions);
       await hdp('integrate', 'claude-code', '--ask');
-      assert.equal(read('.claude/settings.local.json'), undefined);
+      assert.deepEqual(Object.keys(JSON.parse(read('.claude/settings.local.json') ?? '')), ['hooks']);
     }));
 
   it('changes nothing at all when a file of the person cannot be read as what it should be', () =>
@@ -206,6 +224,14 @@ describe('hdp integrate codex', () => {
           'tool_timeout_sec = 3600',
           'default_tools_approval_mode = "approve"',
           `env = { HDP_STATE_DIR = ${JSON.stringify(stateDir)} }`,
+          '',
+          '[[hooks.PreToolUse]]',
+          'matcher = "^Bash$"',
+          '',
+          '[[hooks.PreToolUse.hooks]]',
+          'type = "command"',
+          `command = ${JSON.stringify(`'${process.execPath}' '${CLI}' hook guard`)}`,
+          'timeout = 10',
           '# hdp:end',
           '',
         ].join('\n'),

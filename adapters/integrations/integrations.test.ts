@@ -18,6 +18,7 @@ import {
   withoutBlock,
 } from './index.ts';
 
+const ALLOW = { allowTools: true, guardCommand: "'/usr/bin/node' '/opt/hdp/main.ts' hook guard" };
 const COMMAND = ['/usr/bin/node', '/opt/hdp/main.ts', 'mcp', 'serve', '--session'];
 const BLOCK = `${MARKDOWN_BLOCK.begin} — note -->\nline one\nline two\n${MARKDOWN_BLOCK.end}`;
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
@@ -72,28 +73,34 @@ describe('the files Claude Code reads', () => {
   });
 
   it('accepts the server and allows its tools in the settings of the person, and undoes exactly that', () => {
-    assert.deepEqual(JSON.parse(claudeSettingsWith(undefined)), {
+    assert.deepEqual(JSON.parse(claudeSettingsWith(undefined, ALLOW)), {
       permissions: { allow: ['mcp__hdp'] },
       enabledMcpjsonServers: ['hdp'],
+      hooks: {
+        PreToolUse: [
+          { matcher: 'Bash', hooks: [{ type: 'command', command: ALLOW.guardCommand, timeout: 10 }] },
+        ],
+      },
     });
-    assert.equal(claudeSettingsWithout(claudeSettingsWith(undefined)), undefined);
+    assert.equal(claudeSettingsWithout(claudeSettingsWith(undefined, ALLOW)), undefined);
 
     const theirs = json({
       permissions: { allow: ['Bash(npm test)'], deny: ['Read(.env)'] },
       enabledMcpjsonServers: ['tickets'],
       model: 'sonnet',
+      hooks: { PreToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: 'format.sh' }] }] },
     });
-    const merged = claudeSettingsWith(theirs);
+    const merged = claudeSettingsWith(theirs, ALLOW);
     assert.deepEqual(JSON.parse(merged).permissions.allow, ['Bash(npm test)', 'mcp__hdp']);
     assert.deepEqual(JSON.parse(merged).enabledMcpjsonServers, ['tickets', 'hdp']);
-    assert.equal(claudeSettingsWith(merged), merged, 'adding twice adds once');
+    assert.equal(claudeSettingsWith(merged, ALLOW), merged, 'adding twice adds once');
     assert.equal(claudeSettingsWithout(merged), theirs);
   });
 
   it('leaves alone a file that is not what it should be', () => {
     assert.throws(() => claudeMcpJsonWith('{ not json', COMMAND), refuses('invalid-config'));
     assert.throws(() => claudeMcpJsonWith('[1, 2]', COMMAND), refuses('invalid-config'));
-    assert.throws(() => claudeSettingsWith('"text"'), refuses('invalid-config'));
+    assert.throws(() => claudeSettingsWith('"text"', ALLOW), refuses('invalid-config'));
     assert.equal(claudeServerConfigured('{ not json'), false);
   });
 
