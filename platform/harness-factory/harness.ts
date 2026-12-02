@@ -142,6 +142,14 @@ export interface HarnessParts {
   incidents: IncidentStore;
   /** This harness runs a configuration that is being measured, not the installed one. */
   arm: boolean;
+  /** Hash of the configuration as the files of the workspace compose it right now. */
+  configurationNow: () => string;
+  /**
+   * Refuses to act on a configuration that is no longer the one on disk, or that is not what
+   * its lockfile says. A harness is composed once, when it is opened: a process that stays
+   * open across a promotion, a rollback or an edit would otherwise keep running the old one.
+   */
+  assertCurrent: (what: string, options?: { lock?: boolean }) => void;
   /** Opens the same workspace under another content of harness.yaml, to measure it. */
   openArm: (systemConfig: Record<string, unknown>) => Promise<Harness>;
   /** Opens the workspace again as its files are now: after harness.yaml was rewritten. */
@@ -258,6 +266,21 @@ export class Harness {
     };
     this.#classifier = new RuleBasedClassifier(this.#tiers);
     this.extensions = new ExtensionsUseCases(parts, () => this.#principal);
+    const opened = parts.extensions.composition.configuration.resolvedHash;
+    parts.assertCurrent = (what, { lock = true } = {}) => {
+      // An arm of an experiment runs a configuration that, by design, is not the installed one.
+      if (parts.arm) return;
+      if (parts.configurationNow() !== opened)
+        throw new HdpError(
+          'conflict',
+          `the configuration changed since this harness was opened: ${what} needs it opened again`,
+          {
+            suggestedAction:
+              'run the command again; a process that stays open (hdp mcp serve) has to be restarted',
+          },
+        );
+      if (lock) this.extensions.assertLocked();
+    };
     const router = new SkillRouter(parts, this.extensions);
     this.assurance = new AssuranceUseCases(parts, () => this.#principal, this.extensions, router);
     this.technology = new TechnologyUseCases(parts, () => this.#principal);
@@ -270,10 +293,7 @@ export class Harness {
       this.context,
       (input, signal) => this.infer(input, signal),
       (taskId) => this.coordination.planFor(taskId),
-      // An arm of an experiment runs a configuration that, by design, is not the locked one.
-      () => {
-        if (!parts.arm) this.extensions.assertLocked();
-      },
+      () => parts.assertCurrent('a run'),
     );
     this.tools = new ToolsUseCases(parts, () => this.#principal);
     this.lifecycle = new LifecycleUseCases(
@@ -342,7 +362,8 @@ export class Harness {
 
   close(): void {
     this.tools.close();
-    this.#parts.db.close();
+    // Restoring a copy of the state closes the database itself.
+    if (this.#parts.db.isOpen) this.#parts.db.close();
   }
 
   // ---- Workspace and repositories -------------------------------------------------------
@@ -518,6 +539,8 @@ export class Harness {
   ): Promise<{ task: TaskRecord; budget: BudgetState; notes: string[] }> {
     const { workspace, db, clock, journal, kernel, ledger, registry, tasks, loadedConfig } = this.#parts;
     const { config } = loadedConfig;
+    // Recording a task runs nothing: it only has to be classified with the tiers on disk.
+    this.#parts.assertCurrent('a new task', { lock: false });
     const resolved = withSpecification(input);
     const classification = this.#classificationInput(resolved);
     const { scope } = classification;

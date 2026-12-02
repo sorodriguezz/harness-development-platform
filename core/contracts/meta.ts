@@ -182,4 +182,9 @@ export interface AuditReport {
   notVerifiable: number;
   /** `certified`: every control passed. Anything not verifiable keeps it from that. */
   verdict: 'certified' | 'not-certified';
+  /**
+   * The journal as it was when audited. Its head, kept outside the machine, is what a later
+   * audit is given to show that nothing before it was rewritten.
+   */
+  journal?: { events: number; head?: string };
 }

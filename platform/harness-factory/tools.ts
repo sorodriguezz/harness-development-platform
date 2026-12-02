@@ -391,6 +391,7 @@ export class ToolsUseCases {
     options: ToolActor & { fields?: string[]; step?: string } = {},
     signal?: AbortSignal,
   ) {
+    this.#parts.assertCurrent('a tool call');
     await this.#refreshIfChanged(toolId);
     const called = await this.gateway.call(
       {
@@ -424,6 +425,7 @@ export class ToolsUseCases {
   ) {
     const { loadedConfig, artifacts, journal, workspace, user } = this.#parts;
     const { codeMode, outputs } = loadedConfig.config.tools;
+    this.#parts.assertCurrent('a program of tools');
     if (!codeMode.enabled)
       throw new HdpError('conflict', 'Code Mode is disabled in harness.yaml (tools.codeMode.enabled)');
     const configured: CodeModeLimits = {

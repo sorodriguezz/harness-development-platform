@@ -1,7 +1,59 @@
 // Incremental migrations. Only tables backing a capability that MVP 1 exercises exist here
 // (spec §4.3: do not create every logical table up front).
 
-export const MIGRATIONS: readonly { version: number; sql: string }[] = [
+import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+
+export interface Migration {
+  version: number;
+  sql: string;
+  /** What SQL alone cannot do. Runs after `sql`, in the same transaction. */
+  apply?: (db: DatabaseSync) => void;
+}
+
+/** What the first event of a journal is chained to. */
+export const GENESIS_HASH = `sha256:${'0'.repeat(64)}`;
+
+/** The columns of an event that its hash covers, in the order they are hashed. */
+export interface ChainedEventRow {
+  event_id: string;
+  schema_version: number;
+  occurred_at: string;
+  type: string;
+  workspace_id: string;
+  principal_id: string;
+  task_id: string | null;
+  run_id: string | null;
+  snapshot_id: string | null;
+  correlation_id: string | null;
+  causation_id: string | null;
+  payload_json: string;
+}
+
+/**
+ * Hash of an event given the hash of the one before it. It covers everything the event says,
+ * so changing, removing or inserting an event changes every hash after it.
+ */
+export function eventHash(previous: string, row: ChainedEventRow): string {
+  const material = JSON.stringify([
+    previous,
+    row.event_id,
+    row.schema_version,
+    row.occurred_at,
+    row.type,
+    row.workspace_id,
+    row.principal_id,
+    row.task_id,
+    row.run_id,
+    row.snapshot_id,
+    row.correlation_id,
+    row.causation_id,
+    row.payload_json,
+  ]);
+  return `sha256:${createHash('sha256').update(material).digest('hex')}`;
+}
+
+export const MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
     sql: `
@@ -729,6 +781,33 @@ CREATE TABLE incidents (
   UNIQUE (workspace_id, external_id)
 );
 `,
+  },
+  {
+    version: 13,
+    sql: `
+-- The journal as a chain: each event carries the hash of the one before it and its own.
+ALTER TABLE events ADD COLUMN prev_hash TEXT;
+ALTER TABLE events ADD COLUMN hash TEXT;
+`,
+    // Events written before the chain existed are chained in the order they were recorded.
+    apply(db) {
+      const rows = db
+        .prepare('SELECT * FROM events ORDER BY sequence ASC')
+        .all() as unknown as (ChainedEventRow & {
+        sequence: number;
+      })[];
+      if (rows.length === 0) return;
+      db.exec('DROP TRIGGER events_no_update');
+      const update = db.prepare('UPDATE events SET prev_hash = ?, hash = ? WHERE sequence = ?');
+      let previous = GENESIS_HASH;
+      for (const row of rows) {
+        const hash = eventHash(previous, row);
+        update.run(previous, hash, row.sequence);
+        previous = hash;
+      }
+      db.exec(`CREATE TRIGGER events_no_update BEFORE UPDATE ON events
+BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;`);
+    },
   },
 ];
 

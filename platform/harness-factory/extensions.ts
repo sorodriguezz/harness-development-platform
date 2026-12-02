@@ -17,6 +17,7 @@ import { parse, parseDocument, stringify } from 'yaml';
 import {
   ARCHITECTURE_VERSION,
   approximateTokens,
+  CREDENTIAL_VALUES,
   type Digest,
   digestOf,
   digestOfValue,
@@ -24,6 +25,8 @@ import {
   HdpError,
   type Id,
   type Principal,
+  SECRET_NAME,
+  SECRET_REFERENCE,
   TASK_CATEGORIES,
   TERMINAL_STATUSES,
 } from '../../core/contracts/index.ts';
@@ -78,18 +81,6 @@ interface SecretFinding {
   where: string;
   why: string;
 }
-
-const SECRET_KEY = /(secret|token|password|passwd|api[-_]?key|credential|private[-_]?key)/i;
-const SECRET_VALUE: [RegExp, string][] = [
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'a private key'],
-  [/\b(sk|rk)-[A-Za-z0-9_-]{20,}/, 'an API key'],
-  [/\bgh[pousr]_[A-Za-z0-9]{30,}/, 'a GitHub token'],
-  [/\bAKIA[0-9A-Z]{16}\b/, 'an AWS access key id'],
-  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/, 'a Slack token'],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/, 'a signed token'],
-];
-/** A reference to a secret kept somewhere else, e.g. `env://NAME` or `vault://path`. */
-const SECRET_REFERENCE = /^[a-z][a-z0-9+.-]*:\/\/\S+$/;
 
 /** Text that suggests a plugin reaches beyond computing an answer from its input. */
 const AUDIT_SIGNALS: [RegExp, string][] = [
@@ -152,13 +143,14 @@ function findSecrets(file: string, text: string): SecretFinding[] {
   const findings: SecretFinding[] = [];
   text.split('\n').forEach((line, index) => {
     const where = `line ${index + 1}`;
-    for (const [pattern, why] of SECRET_VALUE) if (pattern.test(line)) findings.push({ file, where, why });
+    for (const [pattern, why] of CREDENTIAL_VALUES)
+      if (pattern.test(line)) findings.push({ file, where, why });
     const pair = /^\s*-?\s*["']?([A-Za-z0-9_.-]+)["']?\s*[:=]\s*["']?([^"'#\s][^"'#]*?)["']?\s*(#.*)?$/.exec(
       line,
     );
     if (!pair?.[1] || !pair[2]) return;
     const [, key, value] = pair;
-    if (!SECRET_KEY.test(key) || /ref$/i.test(key)) return;
+    if (!SECRET_NAME.test(key) || /ref$/i.test(key)) return;
     if (SECRET_REFERENCE.test(value) || /^(true|false|null|~|\d+|\{\{.*\}\}|\$\{.*\})$/.test(value)) return;
     findings.push({
       file,

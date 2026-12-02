@@ -2,10 +2,12 @@
 // was not measured, scenarios cannot be kept once the permission to learn is withdrawn, and
 // a state that was written around the rules is found by the audit instead of being trusted.
 import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
 import { type AuditReport, HdpError } from '../../core/contracts/index.ts';
+import { type ChainedEventRow, eventHash } from '../../core/state/index.ts';
 import { type LearningWorkspace, makeLearningWorkspace } from '../support/learning-workspace.ts';
 
 const isError = (code: string, message?: RegExp) => (error: unknown) =>
@@ -51,6 +53,43 @@ describe('adversarial — the meta-harness is not argued or tampered into instal
   it('starts from an installation whose checkable controls all pass', async () => {
     const audit = await ws.harness.maintenance.audit();
     assert.equal(audit.failed, 0);
+  });
+
+  it('finds a journal rewritten from an event on, by the copy of the state kept from before', async () => {
+    ws.harness.maintenance.backup(join(ws.stateDir, 'shop', 'backups', 'before'));
+    const anchor = (await ws.harness.maintenance.audit()).journal?.head ?? '';
+    assert.equal(control(await ws.harness.maintenance.audit(), 'AUD-11').status, 'passed');
+    // Whoever owns the file takes the trigger away, changes who did something, and chains
+    // every later event again: the journal that results is whole.
+    await tamper((db) => {
+      const { sequence } = db
+        .prepare("SELECT MIN(sequence) AS sequence FROM events WHERE type = 'experiment.registered'")
+        .get() as { sequence: number };
+      db.exec('DROP TRIGGER events_no_update');
+      db.prepare("UPDATE events SET principal_id = 'user:someone-else' WHERE sequence = ?").run(sequence);
+      let previous = (
+        db.prepare('SELECT hash FROM events WHERE sequence = ?').get(sequence - 1) as { hash: string }
+      ).hash;
+      const update = db.prepare('UPDATE events SET prev_hash = ?, hash = ? WHERE sequence = ?');
+      for (const row of db
+        .prepare('SELECT * FROM events WHERE sequence >= ? ORDER BY sequence')
+        .all(sequence) as unknown as (ChainedEventRow & { sequence: number })[]) {
+        const hash = eventHash(previous, row);
+        update.run(previous, hash, row.sequence);
+        previous = hash;
+      }
+      db.exec(`CREATE TRIGGER events_no_update BEFORE UPDATE ON events
+        BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;`);
+    });
+    const audit = await ws.harness.maintenance.audit();
+    assert.equal(control(audit, 'AUD-11').status, 'failed');
+    assert.match(control(audit, 'AUD-11').detail, /history was rewritten before backups\/before/);
+    // The same with the copy gone, for whoever kept the last event of the journal elsewhere.
+    rmSync(join(ws.stateDir, 'shop', 'backups'), { recursive: true });
+    assert.equal(control(await ws.harness.maintenance.audit(), 'AUD-11').status, 'not-verifiable');
+    const held = await ws.harness.maintenance.audit({ anchors: [anchor] });
+    assert.equal(control(held, 'AUD-11').status, 'failed');
+    assert.match(control(held, 'AUD-11').detail, /history was rewritten before the anchor given/);
   });
 
   it('does not let an eligible result carry a change that was not measured', async () => {
@@ -174,6 +213,7 @@ describe('adversarial — the meta-harness is not argued or tampered into instal
     });
     const audit = await ws.harness.maintenance.audit();
     assert.equal(control(audit, 'AUD-11').status, 'failed');
+    assert.match(control(audit, 'AUD-11').detail, /the chain breaks at event \d+/);
     assert.ok(audit.failed >= 4);
     assert.equal(audit.verdict, 'not-certified');
     // Every failed control says what a person would do about it.

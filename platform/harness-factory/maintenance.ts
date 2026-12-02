@@ -21,7 +21,14 @@ import {
   redactSecrets,
 } from '../../core/contracts/index.ts';
 import { KERNEL_LAYER } from '../../core/policies/index.ts';
-import { SCHEMA_VERSION } from '../../core/state/index.ts';
+import {
+  EventJournal,
+  type JournalAnchor,
+  openDatabase,
+  parseAnchor,
+  SCHEMA_VERSION,
+  verifyJournalChain,
+} from '../../core/state/index.ts';
 import { FINISHED } from '../../learning/experience/index.ts';
 import {
   type CheckObservation,
@@ -38,6 +45,23 @@ export interface MaintenanceDeps {
   extensions: ExtensionsUseCases;
   meta: MetaUseCases;
 }
+
+export interface BackupCheck {
+  restorable: boolean;
+  problems: string[];
+  schemaVersion: number;
+  events: number;
+  /** Events recorded since the copy: what going back to it would lose. */
+  eventsSince: number;
+  /** The last event of the copy. */
+  head?: JournalAnchor;
+  /** Whether the journal in use still holds the history the copy has. */
+  sameHistory?: boolean;
+  bytes: number;
+}
+
+/** Schema version from which every event of the journal is chained. */
+const JOURNAL_CHAIN_SCHEMA = 13;
 
 /** Loads of context after which a skill that was never among them is reported as unused. */
 const UNUSED_AFTER_ASSEMBLIES = 20;
@@ -75,7 +99,8 @@ const AUDIT_ACTIONS: Readonly<Record<string, string>> = {
   'AUD-09': 'execution.sandbox.mode: container',
   'AUD-10':
     'measure it (hdp experiment run, hdp skill evaluate) or go back (hdp harness rollback, hdp skill rollback)',
-  'AUD-11': 'hdp maintenance verify-backup on the last copy: events are missing from the journal',
+  'AUD-11':
+    'the journal was written outside HDP: compare it with the last copy (hdp maintenance verify-backup) and find out how',
   'AUD-12': 'rotate the credential; then find what wrote it: hdp audit',
   'AUD-13': 'hdp budget history: review the expansion and who it is attributed to',
   'AUD-14': 'open the harness with this version of HDP: migrations run on opening',
@@ -370,7 +395,7 @@ export class MaintenanceUseCases {
   }
 
   /** Whether a copy of the state can be gone back to: readable, whole, and of a known schema. */
-  verifyBackup(path: string) {
+  verifyBackup(path: string): BackupCheck {
     const { db } = this.#parts;
     const database = join(resolve(path), 'hdp.sqlite');
     const problems: string[] = [];
@@ -380,11 +405,13 @@ export class MaintenanceUseCases {
         problems: [`${database} does not exist`],
         schemaVersion: 0,
         events: 0,
+        eventsSince: 0,
         bytes: 0,
       };
     const latest = SCHEMA_VERSION;
     let schemaVersion = 0;
     let events = 0;
+    let head: JournalAnchor | undefined;
     try {
       const copy = new DatabaseSync(database, { readOnly: true });
       try {
@@ -393,6 +420,13 @@ export class MaintenanceUseCases {
           problems.push(`integrity check: ${integrity.map((row) => row.integrity_check).join('; ')}`);
         schemaVersion = (copy.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
         events = (copy.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n;
+        // A copy from before the journal was chained has nothing to recompute.
+        if (schemaVersion >= JOURNAL_CHAIN_SCHEMA) {
+          const chain = verifyJournalChain(copy);
+          if (!chain.intact)
+            problems.push(`its journal is broken at event ${chain.brokenAt}: ${chain.reason}`);
+          head = chain.head;
+        }
       } finally {
         copy.close();
       }
@@ -408,10 +442,103 @@ export class MaintenanceUseCases {
       problems,
       schemaVersion,
       events,
-      /** Events recorded since the copy: what going back to it would lose. */
       eventsSince: Math.max(0, current - events),
+      ...(head ? { head } : {}),
+      ...(head ? { sameHistory: this.#parts.journal.hashAt(head.sequence) === head.hash } : {}),
       bytes: directorySize(resolve(path)),
     };
+  }
+
+  /**
+   * Goes back to a copy of the state. The state in use is copied first, so that going back
+   * can itself be undone; artifacts are only added, never removed, since evidence refers to
+   * them by content. This harness is closed by it: the next command opens the restored state.
+   */
+  restore(path: string) {
+    const { workspace, stateDir, db, clock, journal, user } = this.#parts;
+    this.#require('meta.use', `workspace:${workspace.id}`);
+    const source = resolve(path);
+    const check = this.verifyBackup(source);
+    if (!check.restorable)
+      throw new HdpError('conflict', `${source} cannot be gone back to`, { issues: check.problems });
+    const inFlight = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM reservations WHERE workspace_id = ? AND status = 'reserved' AND lease_expires_at >= ?`,
+        )
+        .get(workspace.id, clock.now().toISOString()) as { n: number }
+    ).n;
+    if (inFlight > 0)
+      throw new HdpError('conflict', `${inFlight} inference(s) are in flight in this workspace`, {
+        suggestedAction: 'wait for them, or stop the processes that hold them, and run the command again',
+      });
+    const stamp = clock.now().toISOString().replace(/[-:.]/g, '');
+    let safety = join(stateDir, 'backups', `pre-restore-${stamp}`);
+    for (let n = 2; existsSync(safety); n += 1)
+      safety = join(stateDir, 'backups', `pre-restore-${stamp}-${n}`);
+    const kept = this.backup(safety);
+    const replaced = journal.head();
+
+    const database = join(stateDir, 'hdp.sqlite');
+    db.close();
+    for (const suffix of ['', '-wal', '-shm']) rmSync(`${database}${suffix}`, { force: true });
+    cpSync(join(source, 'hdp.sqlite'), database);
+    if (existsSync(join(source, 'artifacts')))
+      cpSync(join(source, 'artifacts'), join(stateDir, 'artifacts'), { recursive: true, force: false });
+
+    // Opening it applies the migrations a copy from an older HDP is missing.
+    const restored = openDatabase(database);
+    try {
+      new EventJournal(restored, clock).append({
+        type: 'state.restored',
+        workspaceId: workspace.id,
+        principalId: user,
+        payload: {
+          from: source,
+          restoredHead: check.head ?? null,
+          replacedHead: replaced ?? null,
+          eventsDropped: check.eventsSince,
+          safetyCopy: kept.path,
+        },
+      });
+    } finally {
+      restored.close();
+    }
+    return {
+      restoredFrom: source,
+      events: check.events,
+      eventsDropped: check.eventsSince,
+      safetyCopy: kept.path,
+    };
+  }
+
+  /** The last event of every copy of the state kept under the state directory. */
+  #backupAnchors(): { source: string; anchor: JournalAnchor }[] {
+    const root = join(this.#parts.stateDir, 'backups');
+    if (!existsSync(root)) return [];
+    const anchors: { source: string; anchor: JournalAnchor }[] = [];
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      const database = join(root, entry.name, 'hdp.sqlite');
+      if (!entry.isDirectory() || !existsSync(database)) continue;
+      try {
+        const copy = new DatabaseSync(database, { readOnly: true });
+        try {
+          const row = copy
+            .prepare('SELECT sequence, hash FROM events ORDER BY sequence DESC LIMIT 1')
+            .get() as { sequence: number; hash: string | null } | undefined;
+          if (row?.hash)
+            anchors.push({
+              source: `backups/${entry.name}`,
+              anchor: { sequence: row.sequence, hash: row.hash },
+            });
+        } finally {
+          copy.close();
+        }
+      } catch {
+        // A copy that cannot be read anchors nothing; `verify-backup` says what is wrong with it.
+      }
+    }
+    return anchors;
   }
 
   // ---- Audit ----------------------------------------------------------------------------
@@ -422,8 +549,16 @@ export class MaintenanceUseCases {
    * the lockfile. A control that cannot be checked from here is `not-verifiable`, and an
    * installation with one is not reported as certified.
    */
-  async audit(): Promise<AuditReport> {
-    const { workspace, db, kernel, ledger, loadedConfig, sandbox, clock } = this.#parts;
+  async audit(options: { anchors?: string[] } = {}): Promise<AuditReport> {
+    const { workspace, db, kernel, ledger, loadedConfig, sandbox, clock, journal } = this.#parts;
+    const given = (options.anchors ?? []).map((text) => {
+      const anchor = parseAnchor(text);
+      if (!anchor)
+        throw new HdpError('usage', `"${text}" is not an anchor of the journal`, {
+          suggestedAction: 'pass it as printed by `hdp audit system`: SEQUENCE:sha256:…',
+        });
+      return { source: 'the anchor given', anchor };
+    });
     const { tasks, evidence, artifacts, runs, skillVersions, harnessVersions, experiments } = this.#parts;
     this.#require('meta.use', `workspace:${workspace.id}`);
     const { config } = loadedConfig;
@@ -656,21 +791,37 @@ export class MaintenanceUseCases {
           ].join(', '),
     );
 
-    // K-01: the journal has no gaps and carries nothing that looks like a credential.
-    const span = db
-      .prepare(
-        'SELECT COUNT(*) AS n, COALESCE(MIN(sequence), 0) AS first, COALESCE(MAX(sequence), 0) AS last FROM events',
-      )
-      .get() as { n: number; first: number; last: number };
-    const gaps = span.n === 0 ? 0 : span.last - span.first + 1 - span.n;
+    // K-01: the journal is the one that was written, whole and in order, and carries nothing
+    // that looks like a credential. The chain shows a change to any event; what shows a
+    // rewrite of all of it is a point of the chain kept somewhere else.
+    const chain = journal.verify();
+    const anchors = [...this.#backupAnchors(), ...given];
+    const restores = (
+      db.prepare(`SELECT sequence FROM events WHERE type = 'state.restored'`).all() as { sequence: number }[]
+    ).map((row) => row.sequence);
+    // An anchor taken on a history that a recorded restore left behind is not a rewrite.
+    const rewritten = anchors.filter(
+      ({ anchor }) =>
+        journal.hashAt(anchor.sequence) !== anchor.hash &&
+        !restores.some((sequence) => sequence <= anchor.sequence),
+    );
+    const matched = anchors.length - rewritten.length;
+    const headText = chain.head ? `${chain.head.sequence}:${chain.head.hash}` : 'none';
     add(
       'AUD-11',
       'K-01',
-      'The journal has no gaps',
-      gaps === 0 ? 'passed' : 'failed',
-      gaps === 0
-        ? `${span.n} event(s), in sequence. The journal is append-only by construction; it is not signed`
-        : `${gaps} event(s) missing from the sequence`,
+      'The journal is the one that was written',
+      !chain.intact || rewritten.length > 0 ? 'failed' : matched === 0 ? 'not-verifiable' : 'passed',
+      !chain.intact
+        ? `the chain breaks at event ${chain.brokenAt}: ${chain.reason}`
+        : rewritten.length > 0
+          ? `history was rewritten before ${rewritten.map(({ source, anchor }) => `${source} (event ${anchor.sequence})`).join(', ')}`
+          : matched === 0
+            ? `${chain.events} event(s), each chained to the one before; there is no copy or anchor to compare with, so a rewrite of the whole chain would not show`
+            : `${chain.events} event(s), each chained to the one before, and the same history as ${matched} cop${matched === 1 ? 'y' : 'ies'} or anchor(s)`,
+      chain.intact && rewritten.length === 0 && matched === 0
+        ? `hdp maintenance backup, or keep ${headText} outside this machine and pass it with --anchor`
+        : undefined,
     );
     let leaked = 0;
     for (const row of db
@@ -740,6 +891,7 @@ export class MaintenanceUseCases {
       failed,
       notVerifiable,
       verdict: failed + notVerifiable === 0 ? 'certified' : 'not-certified',
+      journal: { events: chain.events, ...(chain.head ? { head: headText } : {}) },
     };
     this.#event('audit.completed', {
       verdict: report.verdict,

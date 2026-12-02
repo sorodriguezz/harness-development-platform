@@ -117,6 +117,7 @@ export type EventType =
   | 'incident.status-changed'
   | 'maintenance.cleaned'
   | 'state.backed-up'
+  | 'state.restored'
   | 'audit.completed';
 
 export interface EventInput {

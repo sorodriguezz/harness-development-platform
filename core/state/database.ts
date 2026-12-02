@@ -25,6 +25,7 @@ function migrate(db: Database): void {
     for (const migration of MIGRATIONS) {
       if (migration.version <= row.user_version) continue;
       db.exec(migration.sql);
+      migration.apply?.(db);
       db.exec(`PRAGMA user_version = ${migration.version}`);
     }
   });

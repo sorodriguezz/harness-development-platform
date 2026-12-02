@@ -758,18 +758,43 @@ export const metaCommands: Record<string, Command> = {
         ['problems', result.problems],
         ['schema version', result.schemaVersion],
         ['events', result.events],
-        ['events recorded since', result.eventsSince ?? null],
+        ['events recorded since', result.eventsSince],
+        ['last event', result.head ? `${result.head.sequence}:${result.head.hash}` : null],
+        ['same history as now', result.sameHistory === undefined ? null : result.sameHistory ? 'yes' : 'NO'],
       ])) as Command['render'],
     exitCode: ((result: Maintenance<'verifyBackup'>) => (result.restorable ? 0 : 9)) as Command['exitCode'],
   },
+  'maintenance restore': {
+    usage: 'hdp maintenance restore <DIR>',
+    summary:
+      'Go back to a copy of the state. What is in use is copied first; what was recorded since the copy is dropped.',
+    run: async (context) =>
+      (await context.harness()).maintenance.restore(
+        resolve(context.cwd, required(context.args[0], 'the directory of the backup')),
+      ),
+    render: ((result: Maintenance<'restore'>) =>
+      fields([
+        ['restored from', result.restoredFrom],
+        ['events', result.events],
+        ['events dropped', result.eventsDropped],
+        ['what was in use is kept in', result.safetyCopy],
+      ])) as Command['render'],
+  },
   'audit system': {
-    usage: 'hdp audit system',
+    usage: 'hdp audit system [--anchor SEQUENCE:HASH]...',
     summary:
       'Audit this installation against the invariants of the kernel. Each control passes, fails or cannot be verified.',
-    run: async (context) => (await context.harness()).maintenance.audit(),
+    options: { anchor: { type: 'string', multiple: true } },
+    run: async (context) =>
+      (await context.harness()).maintenance.audit({
+        anchors: ((context.values as Record<string, unknown>).anchor as string[] | undefined) ?? [],
+      }),
     render: ((report: AuditReport) =>
       [
         `${report.verdict.toUpperCase()}: ${report.passed} passed, ${report.failed} failed, ${report.notVerifiable} not verifiable`,
+        ...(report.journal?.head
+          ? [`journal: ${report.journal.events} event(s), last ${report.journal.head}`]
+          : []),
         '',
         table(
           ['control', 'requirement', 'status', 'what it checks', 'detail', 'what to do'],

@@ -363,6 +363,7 @@ export class AssuranceUseCases {
       user,
     } = this.#parts;
     const task = tasks.get(taskId);
+    this.#parts.assertCurrent('a verification');
     kernel.require({
       principal: this.#principal(),
       action: 'verification.run',

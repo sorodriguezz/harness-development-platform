@@ -811,12 +811,15 @@ describe('MVP 12 — the installation maintains and audits itself without changi
     const byId = new Map(audit.controls.map((control) => [control.id, control]));
     assert.equal(audit.controls.length, 15);
     assert.equal(audit.failed, 0);
-    // Nothing is pinned yet and checks run as a process of this user: said, not assumed.
+    // Nothing is pinned yet, checks run as a process of this user, and there is no whole copy
+    // of the state to compare the journal with: said, not assumed.
     assert.deepEqual(
       audit.controls.filter((control) => control.status === 'not-verifiable').map((control) => control.id),
-      ['AUD-07', 'AUD-09'],
+      ['AUD-07', 'AUD-09', 'AUD-11'],
     );
     assert.equal(audit.verdict, 'not-certified');
+    assert.match(byId.get('AUD-11')?.detail ?? '', /each chained to the one before/);
+    assert.match(audit.journal?.head ?? '', /^\d+:sha256:[0-9a-f]{64}$/);
     assert.equal(byId.get('AUD-05')?.status, 'passed');
     assert.match(byId.get('AUD-05')?.detail ?? '', /actions denied to an agent principal/);
     assert.equal(byId.get('AUD-10')?.status, 'passed');
@@ -827,6 +830,71 @@ describe('MVP 12 — the installation maintains and audits itself without changi
     assert.equal(locked.controls.find((control) => control.id === 'AUD-07')?.status, 'passed');
     assert.equal(locked.verdict, 'not-certified');
     assert.deepEqual(eventsOf(ws, 'audit.completed'), ['audit.completed', 'audit.completed']);
+  });
+
+  it('holds the journal against a point of it kept elsewhere, and against the copies of the state', async () => {
+    const control = async (anchors: string[] = []) =>
+      (await ws.harness.maintenance.audit({ anchors })).controls.find((item) => item.id === 'AUD-11');
+    // The head of the journal, as an audit prints it, is enough for a later audit.
+    const head = (await ws.harness.maintenance.audit()).journal?.head ?? '';
+    assert.equal((await control([head]))?.status, 'passed');
+    // An anchor that names another history is a journal that was rewritten.
+    const [sequence] = head.split(':');
+    const other = await control([`${sequence}:sha256:${'0'.repeat(64)}`]);
+    assert.equal(other?.status, 'failed');
+    assert.match(other?.detail ?? '', /history was rewritten before the anchor given/);
+    await assert.rejects(ws.harness.maintenance.audit({ anchors: ['yesterday'] }), isError('usage'));
+
+    // A copy of the state is such a point too: no anchor has to be passed.
+    const copy = ws.harness.maintenance.backup(join(ws.stateDir, 'shop', 'backups', 'anchor'));
+    assert.match(`${copy.head?.sequence}:${copy.head?.hash}`, /^\d+:sha256:/);
+    assert.equal(copy.sameHistory, true);
+    const anchored = await control();
+    assert.equal(anchored?.status, 'passed');
+    assert.match(anchored?.detail ?? '', /the same history as 1 copy/);
+  });
+
+  it('goes back to a copy of the state, keeps what was in use, and says so in the journal', async () => {
+    const copy = ws.harness.maintenance.backup(join(ws.stateDir, 'elsewhere'));
+    const tasksThen = ws.harness.listTasks().length;
+    await ws.attempt('rules', 'byPrice', ' Keep it short, please.');
+    assert.ok(ws.harness.listTasks().length > tasksThen);
+    const later = ws.harness.maintenance.verifyBackup(copy.path);
+    assert.ok(later.eventsSince > 0);
+    assert.equal(later.sameHistory, true);
+
+    const restored = ws.harness.maintenance.restore(copy.path);
+    assert.equal(restored.events, copy.events);
+    assert.equal(restored.eventsDropped, later.eventsSince + 1);
+    assert.ok(existsSync(join(restored.safetyCopy, 'hdp.sqlite')));
+    // The harness that went back is closed; the next one opens the state of the copy.
+    await ws.open({ tolerant: true });
+    assert.equal(ws.harness.listTasks().length, tasksThen);
+    assert.deepEqual(eventsOf(ws, 'state.restored'), ['state.restored']);
+    // What was dropped is in the copy made before going back, and can be gone back to.
+    const kept = ws.harness.maintenance.verifyBackup(restored.safetyCopy);
+    assert.equal(kept.restorable, true);
+    assert.equal(kept.sameHistory, false);
+    // A history left behind by a recorded restore is not read as a rewritten journal.
+    const audit = await ws.harness.maintenance.audit();
+    assert.equal(audit.controls.find((item) => item.id === 'AUD-11')?.status, 'passed');
+  });
+
+  it('does not go back to a copy that is not whole', async () => {
+    const copy = ws.harness.maintenance.backup(join(ws.stateDir, 'broken'));
+    writeFileSync(join(copy.path, 'hdp.sqlite'), 'not a database');
+    const tasks = ws.harness.listTasks().length;
+    assert.throws(
+      () => ws.harness.maintenance.restore(copy.path),
+      isError('conflict', /cannot be gone back to/),
+    );
+    assert.throws(
+      () => ws.harness.maintenance.restore(join(ws.stateDir, 'nowhere')),
+      isError('conflict', /cannot be gone back to/),
+    );
+    // Nothing was replaced and the harness is still the one in use.
+    assert.equal(ws.harness.listTasks().length, tasks);
+    assert.deepEqual(eventsOf(ws, 'state.restored'), ['state.restored']);
   });
 
   it('fails the audit when the harness is not what its lockfile says', async () => {
@@ -910,7 +978,8 @@ describe('MVP 12 — the same rules from the command line', () => {
 
     const audit = await ws.hdp(['audit', 'system']);
     assert.equal(audit.code, 10);
-    assert.match(audit.stdout, /NOT-CERTIFIED: 13 passed, 0 failed, 2 not verifiable/);
+    assert.match(audit.stdout, /NOT-CERTIFIED: 12 passed, 0 failed, 3 not verifiable/);
+    assert.match(audit.stdout, /journal: \d+ event\(s\), last \d+:sha256:[0-9a-f]{64}/);
     const maintenance = await ws.hdp(['maintenance', 'report']);
     assert.equal(maintenance.code, 0);
     assert.match(maintenance.stdout, /replay-workspace/);
@@ -921,6 +990,15 @@ describe('MVP 12 — the same rules from the command line', () => {
     assert.equal(backup.code, 0, backup.stderr);
     assert.equal((await ws.hdp(['maintenance', 'verify-backup', JSON.parse(backup.stdout).path])).code, 0);
     assert.equal((await ws.hdp(['maintenance', 'verify-backup', join(ws.stateDir, 'nowhere')])).code, 9);
+    // With a copy to hold the journal against, that control passes; the other two still cannot.
+    const anchored = await ws.hdp(['audit', 'system']);
+    assert.match(anchored.stdout, /NOT-CERTIFIED: 13 passed, 0 failed, 2 not verifiable/);
+    assert.equal((await ws.hdp(['audit', 'system', '--anchor', 'yesterday'])).code, 2);
+    const restored = await ws.hdp(['maintenance', 'restore', JSON.parse(backup.stdout).path]);
+    assert.equal(restored.code, 0, restored.stderr);
+    assert.match(restored.stdout, /what was in use is kept in/);
+    assert.match((await ws.hdp(['audit', '--type', 'state.restored'])).stdout, /state\.restored/);
+    assert.equal((await ws.hdp(['maintenance', 'restore', join(ws.stateDir, 'nowhere')])).code, 8);
     assert.equal((await ws.hdp(['profile', 'tokens', '--json'])).code, 0);
     assert.equal((await ws.hdp(['diagnose', '--json'])).code, 0);
   });

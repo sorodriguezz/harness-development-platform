@@ -374,6 +374,15 @@ export async function createHarness(options: CreateHarnessOptions): Promise<Harn
     harnessVersions: new HarnessVersionStore({ db, clock, artifacts }),
     incidents: new IncidentStore({ db, clock }),
     arm: options.systemConfig !== undefined,
+    configurationNow: () => {
+      try {
+        return composeConfiguration(workspace.root, env).configuration.resolvedHash;
+      } catch {
+        return 'unreadable';
+      }
+    },
+    // Replaced by the harness once what it compares with exists.
+    assertCurrent: () => undefined,
     // The same workspace, state and providers under another configuration.
     openArm: (systemConfig) => createHarness({ ...options, systemConfig, tolerant: false }),
     reopen: () => {
