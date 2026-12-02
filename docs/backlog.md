@@ -305,7 +305,7 @@ local como camino soportado; se indica cuándo convendría cambiarlo) o **Del re
 | M-61 | 12 | Importar incidentes desde una plataforma y correlacionarlos con versiones desplegadas (D-36, L-138) |
 | M-62 | 12 | Aviso de versiones nuevas del runtime, del Claude CLI y de los modelos configurados, con el experimento que habría que repetir (L-139) |
 | M-63 | – | Hooks del agente anfitrión (PreToolUse en Claude Code y su equivalente en Codex) que nieguen los comandos `hdp` que son de la persona y recuerden verificar antes de terminar (L-147). Requiere comprobar el contrato real de hooks de cada CLI antes de escribirlos |
-| M-64 | – | `hdp init --agent <cli>`: dejar un proyecto listo en un comando (acceso, `agents` y consentimiento en `harness.yaml`, perfil de calidad propuesto para que la persona lo apruebe, e `hdp integrate`) |
+| M-64 | – | `hdp init --agent <cli>`: dejar un proyecto listo en un comando. **Hecho**: concede escritura, crea `harness.yaml` con el CLI y su consentimiento (si no existía; si existe no lo toca y avisa), propone el perfil de calidad sin aprobarlo e integra. Aprobar el perfil sigue siendo de la persona |
 | M-65 | – | `hdp chat` y `hdp run "texto"`: el modo gestionado, donde HDP lleva la conversación, crea la tarea, la ejecuta con `agents.runs` y muestra veredicto y consumo |
 | M-66 | – | Perfiles de uso (`economical`, `balanced`, `thorough`, `critical`) como atajos sobre los tiers y la verificación, en vez de editar `harness.yaml` |
 | M-67 | – | Criterios de aceptación para tareas de sesión que declare la persona y no el agente: por ejemplo un `spec.yaml` aprobado del repositorio que `task_open` pueda nombrar (L-148) |

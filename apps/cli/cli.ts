@@ -21,14 +21,17 @@ import {
   type CreateTaskInput,
   createHarness,
   type Harness,
+  INTEGRATION_AGENTS,
+  type IntegrationAgent,
   type RepositoryAccess,
+  type SetupResult,
 } from '../../platform/harness-factory/index.ts';
 import { initWorkspace } from '../../systems/workspace/index.ts';
 import { assuranceCommands } from './commands/assurance.ts';
 import { contextCommands } from './commands/context.ts';
 import { coordinationCommands } from './commands/coordination.ts';
 import { extensionCommands } from './commands/extensions.ts';
-import { integrationCommands } from './commands/integrations.ts';
+import { HDP_COMMAND, integrationCommands } from './commands/integrations.ts';
 import { learningCommands } from './commands/learning.ts';
 import { lifecycleCommands } from './commands/lifecycle.ts';
 import {
@@ -233,21 +236,42 @@ async function doctor(context: Context) {
 
 const CORE_COMMANDS: Record<string, Command> = {
   init: {
-    usage: 'hdp init [--access none|read|write]',
+    usage: 'hdp init [--access none|read|write] [--agent claude-code|codex]',
     summary:
-      'Resolve the workspace of the current directory; inside a lone repository, infer it without a manifest.',
-    options: { access: { type: 'string' } },
+      'Resolve the workspace of the current directory; inside a lone repository, infer it without a manifest. With --agent, also leave it ready for that CLI: harness.yaml, a proposed quality profile and the integration.',
+    options: { access: { type: 'string' }, agent: { type: 'string' } },
     async run(context) {
       const harness = await context.harness();
+      const agent = oneOf<IntegrationAgent>(context.values.agent, INTEGRATION_AGENTS, 'agent');
       const access =
-        oneOf<RepositoryAccess>(context.values.access, ['none', 'read', 'write'], 'access') ?? 'read';
+        oneOf<RepositoryAccess>(context.values.access, ['none', 'read', 'write'], 'access') ??
+        (agent ? 'write' : 'read');
       if (harness.workspace.mode === 'single') {
         for (const repository of harness.inspectWorkspace().repositories)
           harness.grantRepositoryAccess(repository.id, access);
       }
-      return harness.inspectWorkspace();
+      if (!agent) return harness.inspectWorkspace();
+      return {
+        workspace: harness.inspectWorkspace(),
+        setup: harness.integrations.setup(agent, { command: HDP_COMMAND }),
+      };
     },
-    render: renderWorkspace as Command['render'],
+    render: ((
+      result:
+        | ReturnType<Harness['inspectWorkspace']>
+        | { workspace: ReturnType<Harness['inspectWorkspace']>; setup: SetupResult },
+    ) =>
+      'setup' in result
+        ? [
+            renderWorkspace(result.workspace),
+            '',
+            `harness.yaml: ${result.setup.config.change}`,
+            ...result.setup.integration.files.map((file) => `${file.path}: ${file.change}`),
+            '',
+            'Next:',
+            ...result.setup.next.map((step, index) => `  ${index + 1}. ${step}`),
+          ].join('\n')
+        : renderWorkspace(result)) as Command['render'],
   },
   doctor: {
     usage: 'hdp doctor',

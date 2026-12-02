@@ -341,7 +341,7 @@ export class Harness {
       () => this.#principal,
       () => this.harnessLockHash(),
     );
-    this.integrations = new IntegrationUseCases(parts, () => this.#principal);
+    this.integrations = new IntegrationUseCases(parts, () => this.#principal, this.assurance);
     this.session = new SessionUseCases(parts, {
       createTask: (input) => this.createTask(input),
       context: this.context,

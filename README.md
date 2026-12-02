@@ -374,11 +374,9 @@ MCP y unas pocas líneas en su archivo de instrucciones.
 alias hdp="node $(pwd)/apps/cli/main.ts"
 
 cd mi-proyecto
-hdp init --access write                  # una vez: HDP puede leer y escribir este repositorio
-hdp quality init mi-proyecto --write     # una vez: propone los checks a partir de tus scripts
-hdp quality approve mi-proyecto          # y tú apruebas con cuáles se juzga un cambio
-hdp integrate claude-code                # o: hdp integrate codex
-claude                                   # trabajas como siempre
+hdp init --agent claude-code     # o codex: acceso, harness.yaml, perfil propuesto e integración
+hdp quality approve mi-proyecto  # tú apruebas con qué checks se juzga un cambio
+claude                           # trabajas como siempre
 ```
 
 Desde ahí el agente tiene seis herramientas, y con ellas dos formas de trabajar:

@@ -8,6 +8,7 @@ export {
   type IntegrationAgent,
   type IntegrationResult,
   type IntegrationStatus,
+  type SetupResult,
 } from './integrations.ts';
 export { type AdvisoryStatement, type PlanUpgradeInput, parseAdvisoryStatement } from './lifecycle.ts';
 export {

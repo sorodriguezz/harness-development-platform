@@ -2,9 +2,10 @@
 // files of the project that can be read, keeps what was the person's, and takes out exactly
 // what it put in.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { McpClient } from '../../adapters/mcp/index.ts';
 import { createHarness, SESSION_TOOLS } from '../../platform/harness-factory/index.ts';
 import { CLI, cleanup, git, makeRepository, makeWorkspace, runCli, tempDir } from '../support/workspace.ts';
@@ -338,6 +339,61 @@ describe('integrating is a decision of a person, on record', () => {
       );
     } finally {
       workspace.dispose();
+    }
+  });
+});
+
+describe('hdp init --agent leaves a project ready for a CLI', () => {
+  const FIXTURE = fileURLToPath(new URL('../../fixtures/scheduling', import.meta.url));
+
+  it('names the CLI in harness.yaml, proposes the profile without approving it, and integrates', async () => {
+    const parent = tempDir('hdp-init-agent-');
+    const stateDir = tempDir('hdp-state-');
+    const root = join(parent, 'scheduling');
+    cpSync(FIXTURE, root, { recursive: true });
+    rmSync(join(root, '.harness'), { recursive: true, force: true });
+    rmSync(join(root, 'harness.yaml'), { force: true });
+    await git(root, 'init', '-q', '-b', 'main');
+    await git(root, 'add', '-A');
+    await git(root, 'commit', '-q', '-m', 'project');
+    const env = { ...process.env, HDP_STATE_DIR: stateDir };
+    try {
+      const result = await runCli(['init', '--agent', 'codex', '--json'], { cwd: root, env });
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(result.json.workspace.repositories[0].access, ['repository.read', 'repository.write']);
+      assert.equal(result.json.setup.config.change, 'created');
+      assert.equal(
+        readFileSync(join(root, 'harness.yaml'), 'utf8'),
+        [
+          'apiVersion: hdp.io/v1',
+          'kind: Harness',
+          'agents:',
+          '  default: codex',
+          '  runs: codex-agent',
+          '  governance:',
+          '    monitoredConsent: [codex, codex-agent]',
+          '',
+        ].join('\n'),
+      );
+      assert.deepEqual(
+        result.json.setup.profiles.map((p: { outcome: string }) => p.outcome),
+        ['proposed'],
+      );
+      assert.ok(existsSync(join(root, '.harness/quality.yaml')));
+      assert.ok(existsSync(join(root, '.codex/config.toml')));
+      assert.match(result.json.setup.next[0], /hdp quality approve scheduling/);
+      // Proposed, never approved: that stays a decision of the person.
+      const approvals = await runCli(['audit', '--type', 'quality.approved', '--json'], { cwd: root, env });
+      assert.deepEqual(approvals.json, []);
+      // Doctor sees the CLI admitted for what the harness asks.
+      const again = await runCli(['init', '--agent', 'codex', '--json'], { cwd: root, env });
+      assert.equal(again.json.setup.config.change, 'unchanged');
+      assert.deepEqual(
+        again.json.setup.profiles.map((p: { outcome: string }) => p.outcome),
+        ['exists'],
+      );
+    } finally {
+      cleanup(parent, stateDir);
     }
   });
 });

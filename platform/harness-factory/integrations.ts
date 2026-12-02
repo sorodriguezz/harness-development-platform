@@ -25,6 +25,7 @@ import {
   withoutBlock,
 } from '../../adapters/integrations/index.ts';
 import { HdpError, type Principal } from '../../core/contracts/index.ts';
+import type { AssuranceUseCases } from './assurance.ts';
 import type { HarnessParts } from './harness.ts';
 
 export const INTEGRATION_AGENTS = ['claude-code', 'codex'] as const;
@@ -53,6 +54,15 @@ export interface IntegrationResult {
   notes: string[];
 }
 
+export interface SetupResult {
+  agent: IntegrationAgent;
+  config: FileChange;
+  profiles: { repositoryId: string; outcome: 'proposed' | 'exists' | 'nothing-detected'; path?: string }[];
+  integration: IntegrationResult;
+  /** What the person still has to do, in order. */
+  next: string[];
+}
+
 export interface IntegrationStatus {
   agent: IntegrationAgent;
   configured: boolean;
@@ -61,6 +71,11 @@ export interface IntegrationStatus {
   notes: string[];
 }
 
+/** The providers of each CLI: the one that answers an inference and the one that edits code. */
+const AGENT_PROVIDERS: Record<IntegrationAgent, { default: string; runs: string }> = {
+  'claude-code': { default: 'claude-code', runs: 'claude-code-agent' },
+  codex: { default: 'codex', runs: 'codex-agent' },
+};
 const CLAUDE_MCP = '.mcp.json';
 const CLAUDE_SETTINGS = '.claude/settings.local.json';
 const CLAUDE_MD = 'CLAUDE.md';
@@ -78,10 +93,73 @@ const STATE_VARIABLES = ['HDP_STATE_DIR', 'XDG_STATE_HOME'] as const;
 export class IntegrationUseCases {
   readonly #parts: HarnessParts;
   readonly #principal: () => Principal;
+  readonly #assurance: AssuranceUseCases;
 
-  constructor(parts: HarnessParts, principal: () => Principal) {
+  constructor(parts: HarnessParts, principal: () => Principal, assurance: AssuranceUseCases) {
     this.#parts = parts;
     this.#principal = principal;
+    this.#assurance = assurance;
+  }
+
+  /**
+   * Leaves a workspace ready to work with an agent: the CLI that runs tasks named in
+   * `harness.yaml` with the consent it needs, a quality profile proposed for each repository,
+   * and the integration. Approving the profiles stays the person's: it is how a change is judged.
+   */
+  setup(agent: IntegrationAgent, options: IntegrateOptions): SetupResult {
+    this.#authorize(agent);
+    const config = this.#writeAgentsConfig(agent);
+    const profiles: SetupResult['profiles'] = this.#parts.registry
+      .list(this.#parts.workspace.id)
+      .map((repository) => {
+        try {
+          const proposed = this.#assurance.proposeProfile(repository.id, true);
+          return { repositoryId: repository.id, outcome: 'proposed' as const, path: proposed.path };
+        } catch (error) {
+          if (error instanceof HdpError && error.code === 'conflict')
+            return { repositoryId: repository.id, outcome: 'exists' as const };
+          if (error instanceof HdpError && error.code === 'not-found')
+            return { repositoryId: repository.id, outcome: 'nothing-detected' as const };
+          throw error;
+        }
+      });
+    const integration = this.configure(agent, options);
+    const next: string[] = [];
+    for (const profile of profiles) {
+      if (profile.outcome === 'nothing-detected')
+        next.push(
+          `${profile.repositoryId}: no build or test scripts were detected; write .harness/quality.yaml by hand`,
+        );
+      else
+        next.push(
+          `review ${profile.path ?? `${profile.repositoryId}'s .harness/quality.yaml`}, then \`hdp quality approve ${profile.repositoryId}\``,
+        );
+    }
+    if (config.change === 'unchanged')
+      next.push(
+        `harness.yaml already exists: make sure its agents section names ${AGENT_PROVIDERS[agent].runs}`,
+      );
+    next.push(`start \`${agent === 'claude-code' ? 'claude' : 'codex'}\` in this directory`);
+    return { agent, config, profiles, integration, next };
+  }
+
+  #writeAgentsConfig(agent: IntegrationAgent): FileChange {
+    const { default: single, runs } = AGENT_PROVIDERS[agent];
+    const path = 'harness.yaml';
+    if (this.#read(path) !== undefined) return { path, change: 'unchanged' };
+    return this.#write(
+      path,
+      [
+        'apiVersion: hdp.io/v1',
+        'kind: Harness',
+        'agents:',
+        `  default: ${single}`,
+        `  runs: ${runs}`,
+        '  governance:',
+        `    monitoredConsent: [${single}, ${runs}]`,
+        '',
+      ].join('\n'),
+    );
   }
 
   get #root(): string {
