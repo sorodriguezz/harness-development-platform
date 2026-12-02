@@ -6,6 +6,7 @@ import { homedir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ClaudeCodeAdapter } from '../../adapters/agents/claude-code/index.ts';
 import { CodexAdapter } from '../../adapters/agents/codex/index.ts';
+import { OpenCodeAdapter } from '../../adapters/agents/opencode/index.ts';
 import { LocalChangeHost } from '../../adapters/change-hosts/index.ts';
 import { GitRepositoryProvider } from '../../adapters/git/index.ts';
 import { EndOfLifeDateSource, FileLifecycleSource } from '../../adapters/lifecycle/index.ts';
@@ -451,6 +452,8 @@ function defaultProviders(env: NodeJS.ProcessEnv, models: Record<string, ModelSe
   const agent = models['claude-code-agent'] ?? claude;
   const codex = models.codex;
   const codexAgent = models['codex-agent'] ?? codex;
+  const opencode = models.opencode;
+  const opencodeAgent = models['opencode-agent'] ?? opencode;
   // Real inference goes through the CLIs the user is logged in to with a subscription.
   return [
     new NativeGovernedProvider(nativeGovernedOptions(env)),
@@ -476,6 +479,12 @@ function defaultProviders(env: NodeJS.ProcessEnv, models: Record<string, ModelSe
       agentic: true,
       ...(codexAgent?.default ? { defaultModel: codexAgent.default } : {}),
       effort: codexAgent?.effort ?? 'medium',
+    }),
+    new OpenCodeAdapter({ env, ...(opencode?.default ? { defaultModel: opencode.default } : {}) }),
+    new OpenCodeAdapter({
+      env,
+      agentic: true,
+      ...(opencodeAgent?.default ? { defaultModel: opencodeAgent.default } : {}),
     }),
   ];
 }

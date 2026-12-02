@@ -2,6 +2,7 @@
 // task for a request, the verdict on its change comes from the engine, it can hand the whole
 // task over, and nothing it is given lets it decide what only a person decides.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -414,5 +415,50 @@ describe('the session over MCP', () => {
       const refused = await runCli(['mcp', 'serve', '--session', '--task', 'TASK-0001'], { cwd: root, env });
       assert.notEqual(refused.code, 0);
       assert.match(refused.stderr, /--session opens its own tasks/);
+    }));
+});
+
+describe('the stop hook reminds the agent once to verify', () => {
+  const stop = (root: string, env: NodeJS.ProcessEnv, event: object = {}) =>
+    new Promise<string>((resolve) => {
+      const child = spawn(process.execPath, [CLI, 'hook', 'stop', '--agent', 'claude-code'], {
+        cwd: root,
+        env,
+      });
+      let out = '';
+      child.stdout.on('data', (chunk) => {
+        out += chunk;
+      });
+      child.on('close', () => resolve(out));
+      child.stdin.end(JSON.stringify(event));
+    });
+
+  it('blocks the end of a turn with a change nobody verified, and lets it end once it passes', () =>
+    using({}, async ({ call, root, env, harness }) => {
+      assert.equal(await stop(root, env), '', 'no task opened: nothing to remind');
+      await call('task_open', { objective: OBJECTIVE });
+      const reminder = JSON.parse(await stop(root, env));
+      assert.equal(reminder.decision, 'block');
+      assert.match(reminder.reason, /TASK-0001 was opened through HDP.*Call task_verify for TASK-0001/);
+      // Already continuing because of the hook: it may end, so it cannot loop.
+      assert.equal(await stop(root, env, { stop_hook_active: true }), '');
+      writeFileSync(join(root, TARGET), CORRECT);
+      await call('task_verify', { task: 'TASK-0001' });
+      assert.equal(await stop(root, env), '');
+      // The files change after the verification: the verification no longer describes them.
+      writeFileSync(join(root, TARGET), `${CORRECT}\n// edited after verifying\n`);
+      assert.equal(JSON.parse(await stop(root, env)).decision, 'block');
+      assert.equal(await harness.session.unverified('codex'), undefined, 'another agent is not reminded');
+    }));
+
+  it('does not remind about analysis, about a task handed to HDP, or when HDP cannot answer', () =>
+    using({}, async ({ call, root, env, harness }) => {
+      await call('task_open', { objective: 'Explain how overlaps are detected', readOnly: true });
+      assert.equal(await harness.session.unverified('claude-code'), undefined);
+      await call('task_open', { objective: OBJECTIVE });
+      await call('task_delegate', { task: 'TASK-0002' });
+      assert.equal(await harness.session.unverified('claude-code'), undefined);
+      assert.equal(await stop(root, { ...env, HDP_STATE_DIR: '/dev/null/not-a-directory' }), '');
+      assert.equal(await stop(root, env, {}), '');
     }));
 });

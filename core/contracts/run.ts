@@ -43,6 +43,8 @@ export interface ExecutionStrategy {
   approval: 'none' | 'final';
   /** Why this strategy, in terms a person can check. */
   reason: string;
+  /** One attempt: no plan for a single repository, no repairs, no escalation to a larger model. */
+  economical?: boolean;
 }
 
 export interface PlanStep {

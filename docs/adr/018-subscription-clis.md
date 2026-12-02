@@ -86,5 +86,24 @@ lectura de caché), y por eso se sumó el contexto del tier: con la regla actual
   de la copia (L-143).
 - Con un CLI consentido, `hdp audit system` no certifica: AUD-03 queda «no verificable»
   (L-145). Es coherente con §13.5.
-- No hay adaptador para Gemini (no está instalado) ni para OpenCode (instalado, sin
-  adaptador todavía).
+- No hay adaptador para Gemini: su CLI no está instalado (M-69).
+
+## OpenCode (2.4.3)
+
+`opencode run --format json --archived [--auto] -m proveedor/modelo "<mensaje>"` emite un
+evento JSON por línea: `step_start`, `text`, `tool_use`, `step_finish` y `error`. Cada
+`step_finish` trae los tokens exactos de esa llamada (`input`, `output`, `reasoning` y
+`cache.read`/`cache.write`), así que HDP los lee mientras llegan y puede detener el proceso
+entre llamadas, como con Claude: se para después del paso en el que la siguiente llamada,
+que lee al menos lo que leyó la última, pasaría del tope, y se cobra lo observado
+(precisión `estimated`).
+
+- `input` no incluye la caché: se suman lecturas y escrituras. Una llamada sin trabajo lee
+  unos 15.400 tokens propios del CLI (`OPENCODE_CALL_OVERHEAD = 15.300`).
+- El modelo se nombra en la configuración; el de OpenCode por defecto puede estar vetado
+  por la cuenta y HDP no cambia ese ajuste.
+- El modo agente usa `--auto` dentro de la copia aislada (L-155); el no agente corre en un
+  directorio vacío.
+- `reasoning` no se suma a `output` porque no se pudo comprobar que no lo incluya (L-157).
+- Corrida real: `hdp run` con `balanced` terminó y verificó con 134.500 tokens y 6 llamadas;
+  con `economical` y tope de 102.000 se detuvo tras 5 llamadas, sin terminar.

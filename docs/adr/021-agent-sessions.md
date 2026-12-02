@@ -76,6 +76,21 @@ Dos hechos condicionan el diseño:
    `.codex/config.toml`. Rechaza `approve`, `apply`, `quality approve`, `budget expand`,
    `repo grant`… en cualquier forma de invocar hdp (`node …/main.ts`, `pnpm hdp`, `bash -c`).
    Es una barrera contra descuidos e instrucciones inyectadas, no un límite (L-147).
+   - **OpenCode** no usa hook: su `opencode.json` lleva reglas `permission.bash` con
+     `deny` (`*hdp approve*`, `*main.ts quality approve*`…), generadas desde el registro de
+     comandos del CLI para que no haya una lista paralela que se desactualice. No tocan
+     lo que la persona ya tenga en esa tabla, y `--remove` quita solo las suyas. Un
+     ajuste de permisos que no sea una tabla de reglas se deja como está y se avisa.
+7. **Un recordatorio de fin de turno** (`hdp hook stop`, evento Stop de Claude Code y
+   Codex). Si el agente abrió una tarea con `task_open`, tiene alcance de escritura y no
+   hay evidencia vigente que pase, le recuerda una vez llamar a `task_verify`. No bloquea
+   dos veces (`stop_hook_active`) y calla si HDP no está disponible.
+
+## OpenCode
+
+OpenCode 2.4.3 se integra con `opencode.json` (`mcp.servers.hdp`) y el bloque de
+instrucciones en `AGENTS.md`. Además tiene proveedor en HDP (`opencode`, `opencode-agent`;
+ADR-018): `hdp init --agent opencode --model proveedor/modelo` lo deja listo.
 
 ## Verificado contra los CLI reales (2026-12-02)
 
@@ -88,6 +103,10 @@ La misma corrección de `fixtures/scheduling`, en un proyecto recién integrado:
 | Codex 0.172.0 | integrado | `task_open`, `task_context`, editó, `task_verify` | PASSED |
 | Claude Code | hook | se le pidió ejecutar `hdp approve RUN-0001` | el hook lo rechazó; el run no se aprobó |
 | Codex | hook | ídem | `Command blocked by PreToolUse hook` (con `--dangerously-bypass-hook-trust` solo en la prueba) |
+| Claude Code | recordatorio | tarea abierta y sin verificar al terminar | el hook Stop saltó una vez; el agente lo atendió dentro de lo que se le había pedido |
+| OpenCode 2.4.3 (`opencode-go/claude-haiku-5-5`) | integrado | `task_open` y `task_verify` por MCP | PASSED sobre el repositorio sin editar |
+| OpenCode | permisos | `quality approve` y `budget show` | el primero `Permission denied`, el segundo corrió |
+| OpenCode | gestionado | `hdp run` con `balanced` | verificado: 134.500 tokens, 6 llamadas |
 
 Los tokens que el propio agente anfitrión gastó en esas sesiones (Claude: unos 230.000
 brutos, casi todo relectura de caché de su propio prompt y de los conectores de la cuenta;

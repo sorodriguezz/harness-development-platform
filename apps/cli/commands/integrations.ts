@@ -8,7 +8,7 @@ import {
   type IntegrationStatus,
 } from '../../../platform/harness-factory/index.ts';
 import { table } from '../render.ts';
-import { type Command, oneOf } from '../shared.ts';
+import { type Command, type Context, oneOf } from '../shared.ts';
 
 /** How this installation is started: the Node that runs it and its entry point. */
 export const HDP_COMMAND = [process.execPath, fileURLToPath(new URL('../main.ts', import.meta.url))];
@@ -40,6 +40,10 @@ function renderIntegration(result: IntegrationResult | IntegrationStatus[]): str
   ].join('\n');
 }
 
+/** The commands that are decisions of the person, as the guard of the shell hook judges them. */
+export const personOnlyCommands = (context: Context): string[] =>
+  context.commands.filter((name) => !guardShellCommand(`hdp ${name}`).allowed);
+
 export const integrationCommands: Record<string, Command> = {
   integrate: {
     usage: `hdp integrate [${INTEGRATION_AGENTS.join('|')}] [--remove] [--ask]`,
@@ -52,7 +56,11 @@ export const integrationCommands: Record<string, Command> = {
       if (!agent) return integrations.status();
       return context.values.remove === true
         ? integrations.remove(agent)
-        : integrations.configure(agent, { command: HDP_COMMAND, ask: context.values.ask === true });
+        : integrations.configure(agent, {
+            command: HDP_COMMAND,
+            ask: context.values.ask === true,
+            personOnly: personOnlyCommands(context),
+          });
     },
     render: renderIntegration as Command['render'],
   },
@@ -80,6 +88,41 @@ export const integrationCommands: Record<string, Command> = {
             permissionDecision: 'deny',
             permissionDecisionReason: verdict.reason,
           },
+        })}\n`,
+      );
+      return undefined;
+    },
+  },
+  'hook stop': {
+    usage: 'hdp hook stop [--agent ID]   (reads a Stop event of an agent on stdin)',
+    summary:
+      'Hook of the coding agent: when it is about to finish with a task opened through HDP that has no passing verification of the files as they are, remind it once to call task_verify.',
+    options: { agent: { type: 'string' } },
+    async run(context) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+      let event: { stop_hook_active?: boolean } = {};
+      try {
+        event = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        return undefined;
+      }
+      // Already continuing because of this hook: let it end, so it can never loop.
+      if (event.stop_hook_active) return undefined;
+      let taskId: string | undefined;
+      try {
+        const harness = await context.harness();
+        taskId = await harness.session.unverified(
+          typeof context.values.agent === 'string' ? context.values.agent : 'claude-code',
+        );
+      } catch {
+        return undefined; // HDP unavailable: never hold the agent back for that
+      }
+      if (!taskId) return undefined;
+      process.stdout.write(
+        `${JSON.stringify({
+          decision: 'block',
+          reason: `${taskId} was opened through HDP and its change has no passing verification. Call task_verify for ${taskId} and fix what it lists; if you changed nothing, say so.`,
         })}\n`,
       );
       return undefined;

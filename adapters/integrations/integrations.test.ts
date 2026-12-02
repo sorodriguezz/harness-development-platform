@@ -14,6 +14,7 @@ import {
   hasBlock,
   importsAgentsMd,
   MARKDOWN_BLOCK,
+  opencodeCanGuard,
   opencodeConfigWith,
   opencodeConfigWithout,
   opencodeServerConfigured,
@@ -21,7 +22,11 @@ import {
   withoutBlock,
 } from './index.ts';
 
-const ALLOW = { allowTools: true, guardCommand: "'/usr/bin/node' '/opt/hdp/main.ts' hook guard" };
+const ALLOW = {
+  allowTools: true,
+  guardCommand: "'/usr/bin/node' '/opt/hdp/main.ts' hook guard",
+  stopCommand: "'/usr/bin/node' '/opt/hdp/main.ts' hook stop --agent claude-code",
+};
 const COMMAND = ['/usr/bin/node', '/opt/hdp/main.ts', 'mcp', 'serve', '--session'];
 const BLOCK = `${MARKDOWN_BLOCK.begin} — note -->\nline one\nline two\n${MARKDOWN_BLOCK.end}`;
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
@@ -83,6 +88,7 @@ describe('the files Claude Code reads', () => {
         PreToolUse: [
           { matcher: 'Bash', hooks: [{ type: 'command', command: ALLOW.guardCommand, timeout: 10 }] },
         ],
+        Stop: [{ hooks: [{ type: 'command', command: ALLOW.stopCommand, timeout: 20 }] }],
       },
     });
     assert.equal(claudeSettingsWithout(claudeSettingsWith(undefined, ALLOW)), undefined);
@@ -190,5 +196,47 @@ describe('the file OpenCode reads', () => {
     assert.equal(opencodeServerConfigured(theirs), false);
     assert.equal(opencodeConfigWithout(merged), theirs);
     assert.throws(() => opencodeConfigWith('{ nope', COMMAND), refuses('invalid-config'));
+  });
+
+  it("refuses the commands that are the person's with permission rules, and takes back only those", () => {
+    const guarded = JSON.parse(opencodeConfigWith(undefined, COMMAND, {}, ['approve', 'quality approve']));
+    assert.deepEqual(guarded.permission.bash, {
+      '*hdp approve*': 'deny',
+      '*main.ts approve*': 'deny',
+      '*hdp quality approve*': 'deny',
+      '*main.ts quality approve*': 'deny',
+    });
+    assert.equal(opencodeConfigWithout(json(guarded)), undefined);
+
+    const theirs = json({
+      permission: { edit: 'ask', bash: { 'git push*': 'ask', '*': 'allow' } },
+      model: 'x',
+    });
+    const merged = opencodeConfigWith(theirs, COMMAND, {}, ['approve']);
+    assert.deepEqual(JSON.parse(merged).permission.bash, {
+      'git push*': 'ask',
+      '*': 'allow',
+      '*hdp approve*': 'deny',
+      '*main.ts approve*': 'deny',
+    });
+    assert.equal(opencodeConfigWith(merged, COMMAND, {}, ['approve']), merged, 'adding twice adds once');
+    // A command that stopped being the person's is not left behind by the next write.
+    assert.equal(
+      JSON.parse(opencodeConfigWith(merged, COMMAND, {}, ['apply'])).permission.bash['*hdp approve*'],
+      undefined,
+    );
+    assert.equal(opencodeConfigWithout(merged), theirs);
+  });
+
+  it('adds no rule to a permission setting that is not a table of rules', () => {
+    for (const permission of ['allow', { bash: 'ask' }]) {
+      const theirs = json({ permission });
+      assert.equal(opencodeCanGuard(theirs), false);
+      assert.deepEqual(
+        JSON.parse(opencodeConfigWith(theirs, COMMAND, {}, ['approve'])).permission,
+        permission,
+      );
+    }
+    assert.equal(opencodeCanGuard(undefined), true);
   });
 });

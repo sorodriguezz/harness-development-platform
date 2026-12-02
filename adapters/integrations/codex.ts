@@ -19,6 +19,8 @@ export interface CodexServerOptions {
   environment?: Record<string, string>;
   /** The command of the PreToolUse hook that refuses what is the person's. */
   guardCommand?: string;
+  /** The command of the Stop hook that reminds the agent to verify before it finishes. */
+  stopCommand?: string;
 }
 
 export function codexServerConfigured(config: string | undefined): boolean {
@@ -62,6 +64,17 @@ export function codexConfigWith(
           'type = "command"',
           `command = ${JSON.stringify(options.guardCommand)}`,
           'timeout = 10',
+        ]
+      : []),
+    ...(options.stopCommand
+      ? [
+          '',
+          '[[hooks.Stop]]',
+          '',
+          '[[hooks.Stop.hooks]]',
+          'type = "command"',
+          `command = ${JSON.stringify(options.stopCommand)}`,
+          'timeout = 20',
         ]
       : []),
     TOML_BLOCK.end,

@@ -232,6 +232,13 @@ describe('hdp integrate codex', () => {
           'type = "command"',
           `command = ${JSON.stringify(`'${process.execPath}' '${CLI}' hook guard`)}`,
           'timeout = 10',
+          '',
+          '[[hooks.Stop]]',
+          '',
+          '[[hooks.Stop.hooks]]',
+          'type = "command"',
+          `command = ${JSON.stringify(`'${process.execPath}' '${CLI}' hook stop --agent codex`)}`,
+          'timeout = 20',
           '# hdp:end',
           '',
         ].join('\n'),
@@ -425,6 +432,62 @@ describe('hdp init --agent leaves a project ready for a CLI', () => {
   });
 });
 
+describe('hdp init --agent opencode', () => {
+  const FIXTURE = fileURLToPath(new URL('../../fixtures/scheduling', import.meta.url));
+
+  it('names the model the CLI is to use, and says so when it was not given one', async () => {
+    const parent = tempDir('hdp-init-opencode-');
+    const stateDir = tempDir('hdp-state-');
+    const root = join(parent, 'scheduling');
+    cpSync(FIXTURE, root, { recursive: true });
+    rmSync(join(root, '.harness'), { recursive: true, force: true });
+    rmSync(join(root, 'harness.yaml'), { force: true });
+    await git(root, 'init', '-q', '-b', 'main');
+    await git(root, 'add', '-A');
+    await git(root, 'commit', '-q', '-m', 'project');
+    const env = { ...process.env, HDP_STATE_DIR: stateDir };
+    try {
+      const bare = await runCli(['init', '--agent', 'opencode', '--json'], { cwd: root, env });
+      assert.equal(bare.code, 0, bare.stderr);
+      assert.ok(bare.json.setup.next.some((step: string) => /needs a model/.test(step)));
+      rmSync(join(root, 'harness.yaml'));
+      const named = await runCli(
+        ['init', '--agent', 'opencode', '--model', 'opencode-go/some-model', '--json'],
+        { cwd: root, env },
+      );
+      assert.equal(named.code, 0, named.stderr);
+      assert.equal(
+        named.json.setup.next.some((step: string) => /needs a model/.test(step)),
+        false,
+      );
+      assert.equal(
+        readFileSync(join(root, 'harness.yaml'), 'utf8'),
+        [
+          'apiVersion: hdp.io/v1',
+          'kind: Harness',
+          'agents:',
+          '  default: opencode',
+          '  runs: opencode-agent',
+          '  governance:',
+          '    monitoredConsent: [opencode, opencode-agent]',
+          '  models:',
+          '    opencode:',
+          '      default: "opencode-go/some-model"',
+          '    opencode-agent:',
+          '      default: "opencode-go/some-model"',
+          '',
+        ].join('\n'),
+      );
+      const doctor = await runCli(['doctor', '--json'], { cwd: root, env });
+      const provider = doctor.json.providers.find((p: { id: string }) => p.id === 'opencode-agent');
+      assert.equal(provider.admitted, true);
+      assert.equal(provider.mode, 'monitored');
+    } finally {
+      cleanup(parent, stateDir);
+    }
+  });
+});
+
 describe('hdp integrate opencode', () => {
   it('writes opencode.json and the instructions, keeps the file out of git, and removes them', () =>
     using({}, async ({ read, hdp, status }) => {
@@ -446,6 +509,12 @@ describe('hdp integrate opencode', () => {
         'opencode',
       ]);
       assert.deepEqual(await status(), ['?? AGENTS.md']);
+      // The commands that are the person's are refused by rules, taken from the CLI itself.
+      const rules = JSON.parse(read('opencode.json') ?? '').permission.bash as Record<string, string>;
+      for (const name of ['approve', 'apply', 'quality approve', 'budget expand', 'repo grant'])
+        assert.equal(rules[`*hdp ${name}*`], 'deny', name);
+      assert.equal(rules['*hdp budget show*'], undefined);
+      assert.equal(rules['*hdp run*'], undefined);
       const removed = await hdp('integrate', 'opencode', '--remove');
       assert.deepEqual(removed.changes, {
         'opencode.json': 'removed',

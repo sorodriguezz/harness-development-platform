@@ -197,6 +197,39 @@ export class SessionUseCases {
     this.#deps = deps;
   }
 
+  /**
+   * The task this agent opened and has not seen verified: one that may write, was opened
+   * within the last hours, was not handed to HDP's own runtime, and has no passing
+   * verification of the files as they are now. Used by the agent's stop hook, to remind it once.
+   */
+  async unverified(agentId: Id, withinHours = 12): Promise<Id | undefined> {
+    const { journal, tasks, clock } = this.#parts;
+    const since = clock.now().getTime() - withinHours * 3_600_000;
+    const opened = journal
+      .query({ types: ['session.requested'] })
+      .filter(
+        (event) =>
+          event.payload.agent === agentId &&
+          event.payload.tool === 'task_open' &&
+          event.payload.outcome === 'answered' &&
+          event.taskId &&
+          Date.parse(event.occurredAt) >= since,
+      )
+      .map((event) => event.taskId as Id);
+    for (const taskId of opened.reverse()) {
+      const task = tasks.get(taskId);
+      if (task.status === 'cancelled' || task.contract.scope.write.length === 0) continue;
+      const delegated = journal
+        .query({ taskId, types: ['session.requested'] })
+        .some((event) => event.payload.tool === 'task_delegate' && event.payload.outcome === 'answered');
+      if (delegated) continue;
+      const evidence = await this.#deps.assurance.evidence(taskId);
+      if (evidence.report?.status === 'passed' && evidence.current) continue;
+      return taskId;
+    }
+    return undefined;
+  }
+
   /** Runs one tool of the surface for a host agent, and records that it was asked. */
   async call(actor: SessionActor, name: string, args: Record<string, unknown>): Promise<unknown> {
     const { journal, workspace, user } = this.#parts;

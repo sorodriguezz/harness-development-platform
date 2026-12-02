@@ -20,6 +20,7 @@ import {
   hasBlock,
   importsAgentsMd,
   MARKDOWN_BLOCK,
+  opencodeCanGuard,
   opencodeConfigWith,
   opencodeConfigWithout,
   opencodeServerConfigured,
@@ -39,6 +40,14 @@ export interface IntegrateOptions {
   command: string[];
   /** Leave it to the agent to ask the person before each tool, instead of allowing them now. */
   ask?: boolean;
+  /** `provider/model` for the CLI that runs tasks, written to a new harness.yaml. */
+  model?: string;
+  /**
+   * The commands of `hdp` that are decisions of the person ("approve", "quality approve"…),
+   * from the registry of the CLI. An agent whose permissions are rules over commands, not a
+   * hook, gets them refused.
+   */
+  personOnly?: string[];
 }
 
 export interface FileChange {
@@ -75,11 +84,11 @@ export interface IntegrationStatus {
 }
 
 /** The providers of each CLI: the one that answers an inference and the one that edits code. */
-/** OpenCode has no provider in HDP: it can use HDP, but HDP cannot run tasks with it. */
-const AGENT_PROVIDERS: Record<IntegrationAgent, { default: string; runs: string } | undefined> = {
+/** OpenCode names its model as provider/model, and its own default can be gated by the account. */
+const AGENT_PROVIDERS: Record<IntegrationAgent, { default: string; runs: string; needsModel?: true }> = {
   'claude-code': { default: 'claude-code', runs: 'claude-code-agent' },
   codex: { default: 'codex', runs: 'codex-agent' },
-  opencode: undefined,
+  opencode: { default: 'opencode', runs: 'opencode-agent', needsModel: true },
 };
 const COMMANDS: Record<IntegrationAgent, string> = {
   'claude-code': 'claude',
@@ -88,8 +97,8 @@ const COMMANDS: Record<IntegrationAgent, string> = {
 };
 const OPENCODE_CONFIG = 'opencode.json';
 /** The hook command: this installation of hdp, quoted for a shell, and the guard. */
-const guardCommand = (command: string[]): string =>
-  `${command.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(' ')} hook guard`;
+const hookCommand = (command: string[], hook: 'guard' | 'stop', agent: string): string =>
+  `${command.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(' ')} hook ${hook}${hook === 'stop' ? ` --agent ${agent}` : ''}`;
 const CLAUDE_MCP = '.mcp.json';
 const CLAUDE_SETTINGS = '.claude/settings.local.json';
 const CLAUDE_MD = 'CLAUDE.md';
@@ -123,7 +132,7 @@ export class IntegrationUseCases {
    */
   setup(agent: IntegrationAgent, options: IntegrateOptions): SetupResult {
     this.#authorize(agent);
-    const config = this.#writeAgentsConfig(agent);
+    const config = this.#writeAgentsConfig(agent, options.model);
     const profiles: SetupResult['profiles'] = this.#parts.registry
       .list(this.#parts.workspace.id)
       .map((repository) => {
@@ -151,20 +160,20 @@ export class IntegrationUseCases {
         );
     }
     const providers = AGENT_PROVIDERS[agent];
-    if (!providers)
-      next.push(
-        `HDP has no provider for ${agent}: task_delegate and hdp run use the CLI named in the agents section of harness.yaml`,
-      );
-    else if (config.change === 'unchanged')
+    if (config.change === 'unchanged')
       next.push(`harness.yaml already exists: make sure its agents section names ${providers.runs}`);
+    if (providers.needsModel && !options.model)
+      next.push(
+        `${agent} needs a model for HDP to run tasks with it: set agents.models.${providers.default}.default and agents.models.${providers.runs}.default to provider/model (see \`${COMMANDS[agent]} models\`), or run \`hdp init --agent ${agent} --model provider/model\` on a workspace without harness.yaml`,
+      );
     next.push(`start \`${COMMANDS[agent]}\` in this directory`);
     return { agent, config, profiles, integration, next };
   }
 
-  #writeAgentsConfig(agent: IntegrationAgent): FileChange {
+  #writeAgentsConfig(agent: IntegrationAgent, model: string | undefined): FileChange {
     const providers = AGENT_PROVIDERS[agent];
     const path = 'harness.yaml';
-    if (!providers || this.#read(path) !== undefined) return { path, change: 'unchanged' };
+    if (this.#read(path) !== undefined) return { path, change: 'unchanged' };
     const { default: single, runs } = providers;
     return this.#write(
       path,
@@ -176,6 +185,15 @@ export class IntegrationUseCases {
         `  runs: ${runs}`,
         '  governance:',
         `    monitoredConsent: [${single}, ${runs}]`,
+        ...(model
+          ? [
+              '  models:',
+              `    ${single}:`,
+              `      default: ${JSON.stringify(model)}`,
+              `    ${runs}:`,
+              `      default: ${JSON.stringify(model)}`,
+            ]
+          : []),
         '',
       ].join('\n'),
     );
@@ -292,23 +310,39 @@ export class IntegrationUseCases {
       const base = settings === undefined ? undefined : claudeSettingsWithout(settings);
       planned.push([
         CLAUDE_SETTINGS,
-        claudeSettingsWith(base, { allowTools: !options.ask, guardCommand: guardCommand(options.command) }),
+        claudeSettingsWith(base, {
+          allowTools: !options.ask,
+          guardCommand: hookCommand(options.command, 'guard', agent),
+          stopCommand: hookCommand(options.command, 'stop', agent),
+        }),
       ]);
       if (options.ask)
         notes.push('Claude Code will ask before it starts the server and before each of its tools.');
-      notes.push('A hook refuses, in that session, the `hdp` commands that are decisions of the person.');
-    } else if (agent === 'opencode') {
-      planned.push([OPENCODE_CONFIG, opencodeConfigWith(this.#read(OPENCODE_CONFIG), command, environment)]);
       notes.push(
-        'No hook refuses, in OpenCode, the `hdp` commands that are decisions of the person: they are yours to keep to yourself.',
+        'Hooks: one refuses, in that session, the `hdp` commands that are decisions of the person; another reminds the agent, once, to call task_verify before it finishes.',
       );
+    } else if (agent === 'opencode') {
+      const existing = this.#read(OPENCODE_CONFIG);
+      const guard = options.personOnly ?? [];
+      planned.push([OPENCODE_CONFIG, opencodeConfigWith(existing, command, environment, guard)]);
+      if (!guard.length)
+        notes.push('No rule refuses, in OpenCode, the `hdp` commands that are decisions of the person.');
+      else if (!opencodeCanGuard(existing))
+        notes.push(
+          'The permission settings of opencode.json are not a table of rules, so none was added to refuse the `hdp` commands that are decisions of the person.',
+        );
+      else
+        notes.push(
+          'Permission rules refuse, in that session, the `hdp` commands that are decisions of the person (rules over the text of the command: `--cwd` before the command goes round them).',
+        );
     } else {
       planned.push([
         CODEX_CONFIG,
         codexConfigWith(this.#read(CODEX_CONFIG), command, {
           approveTools: options.ask !== true,
           environment,
-          guardCommand: guardCommand(options.command),
+          guardCommand: hookCommand(options.command, 'guard', agent),
+          stopCommand: hookCommand(options.command, 'stop', agent),
         }),
       ]);
       if (!codexTrusts(this.#codexUserConfig(), this.#root))

@@ -83,16 +83,19 @@ export interface ClaudeSettingsOptions {
   allowTools: boolean;
   /** The command of the PreToolUse hook that refuses what is the person's. */
   guardCommand: string;
+  /** The command of the Stop hook that reminds the agent to verify before it finishes. */
+  stopCommand: string;
 }
 
 /** Marks the hook entries this integration wrote, so they can be told from the person's. */
-const GUARD_MARK = ' hook guard';
+const HOOK_MARKS = [' hook guard', ' hook stop'];
 const isOurs = (entry: unknown): boolean =>
   typeof entry === 'object' &&
   entry !== null &&
   listAt(entry as Json, 'hooks').some(
     (hook) =>
-      typeof (hook as Json)?.command === 'string' && String((hook as Json).command).includes(GUARD_MARK),
+      typeof (hook as Json)?.command === 'string' &&
+      HOOK_MARKS.some((mark) => String((hook as Json).command).includes(mark)),
   );
 
 /** The person's settings with the server accepted, its tools allowed and the guard hook in. */
@@ -117,7 +120,14 @@ export function claudeSettingsWith(existing: string | undefined, options: Claude
           ],
         }
       : {}),
-    hooks: { ...hooks, PreToolUse: [...listAt(hooks, 'PreToolUse').filter((entry) => !isOurs(entry)), ours] },
+    hooks: {
+      ...hooks,
+      PreToolUse: [...listAt(hooks, 'PreToolUse').filter((entry) => !isOurs(entry)), ours],
+      Stop: [
+        ...listAt(hooks, 'Stop').filter((entry) => !isOurs(entry)),
+        { hooks: [{ type: 'command', command: options.stopCommand, timeout: 20 }] },
+      ],
+    },
   });
 }
 

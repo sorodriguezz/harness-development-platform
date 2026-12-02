@@ -10,14 +10,18 @@ import type { SessionUseCases } from './session.ts';
 /**
  * How much care a task gets, as a floor on its risk. The classifier can only raise it:
  * a profile never lowers the risk a task was found to have.
+ *  - economical: the classifier's risk, and the cheapest run: one attempt, no repairs, no plan
+ *    for a single repository, no escalation. It stops sooner, so it can end unverified where
+ *    another profile would have repaired; what verification requires is the same;
  *  - balanced: what the classifier decides;
  *  - thorough: at least medium risk, so the checks of that risk apply;
  *  - critical: high risk: the strictest checks, and a person must approve the result.
  */
-export const PROFILES = ['balanced', 'thorough', 'critical'] as const;
+export const PROFILES = ['economical', 'balanced', 'thorough', 'critical'] as const;
 export type Profile = (typeof PROFILES)[number];
 
 const FLOOR: Record<Profile, Risk | undefined> = {
+  economical: undefined,
   balanced: undefined,
   thorough: 'medium',
   critical: 'high',
@@ -71,6 +75,14 @@ export class ManagedUseCases {
     signal?: AbortSignal,
   ): Promise<{ task: TaskRecord; notes: string[]; run: EngineeringRun }> {
     const { task, notes } = await this.open(request, options);
-    return { task, notes, run: await this.#deps.runs.start(task.id, {}, signal) };
+    return {
+      task,
+      notes,
+      run: await this.#deps.runs.start(
+        task.id,
+        options.profile === 'economical' ? { economical: true } : {},
+        signal,
+      ),
+    };
   }
 }

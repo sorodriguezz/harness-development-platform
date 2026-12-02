@@ -412,9 +412,17 @@ Lo que conviene saber:
 - HDP no ve lo que tu agente gasta por su cuenta en la conversación. Mide y limita lo que
   ejecuta él mismo: el modo delegado.
 
-Con `hdp init --agent opencode` se integra también OpenCode (sin hook que rechace tus comandos).
-En las integraciones de Claude Code y Codex, un hook rechaza que el agente escriba comandos
-`hdp` que son tuyos (`approve`, `apply`, `quality approve`, `budget expand`…).
+Con `hdp init --agent opencode --model proveedor/modelo` se integra también OpenCode; el modelo
+se nombra porque el que trae por defecto puede estar vetado por la cuenta (`opencode models`
+lista los disponibles).
+En las tres integraciones se rechaza que el agente escriba comandos `hdp` que son tuyos
+(`approve`, `apply`, `quality approve`, `budget expand`…): con un hook en Claude Code y Codex, y con
+reglas de permiso de `opencode.json` en OpenCode. Claude Code y Codex llevan además un hook de fin
+de turno que, una sola vez, recuerda al agente llamar a `task_verify` si dejó una tarea sin verificar.
+
+Los perfiles de `hdp run` y `hdp chat` son `economical` (un intento, sin reparaciones ni escalado),
+`balanced`, `thorough` y `critical`. Con `economical` una corrida puede quedar sin terminar: es lo
+que cuesta gastar menos.
 
 ## Pedírselo a HDP directamente
 

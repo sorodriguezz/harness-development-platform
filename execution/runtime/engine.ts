@@ -26,7 +26,7 @@ import {
 } from '../../core/contracts/index.ts';
 import { applyEdits, EDIT_PROTOCOL, type EditPolicy, parseReply, rejectionOf } from './edits.ts';
 import type { RunStore } from './run-store.ts';
-import { PLAN_INSTRUCTIONS, parsePlan, type StrategyConfig, selectStrategy } from './strategy.ts';
+import { economical, PLAN_INSTRUCTIONS, parsePlan, type StrategyConfig, selectStrategy } from './strategy.ts';
 import { decide, failureLines, findingsFingerprint } from './termination.ts';
 
 export interface RunInference {
@@ -84,7 +84,11 @@ export class RunEngine {
     this.#ports = ports;
   }
 
-  async start(taskId: Id, options: { provider: string }, signal?: AbortSignal): Promise<EngineeringRun> {
+  async start(
+    taskId: Id,
+    options: { provider: string; economical?: boolean },
+    signal?: AbortSignal,
+  ): Promise<EngineeringRun> {
     const { store, principalId } = this.#ports;
     const task = this.#ports.task(taskId);
     if (task.status === 'cancelled') throw new HdpError('conflict', `task ${taskId} is cancelled`);
@@ -94,7 +98,12 @@ export class RunEngine {
         workspaceId: task.contract.workspaceId,
         status: 'pending',
         attempt: 0,
-        strategy: selectStrategy(task.assessment, task.contract, this.#ports.strategy),
+        strategy: options.economical
+          ? economical(
+              selectStrategy(task.assessment, task.contract, this.#ports.strategy),
+              task.assessment.repositoryScopeTier,
+            )
+          : selectStrategy(task.assessment, task.contract, this.#ports.strategy),
         provider: options.provider,
         attempts: [],
         editedFiles: {},
@@ -209,7 +218,10 @@ export class RunEngine {
         maxRepairs: run.strategy.maxRepairs,
         maxRepeatedFailures: this.#ports.maxRepeatedFailures,
         escalationAvailable:
-          run.strategy.mode !== 'deterministic' && !!this.#ports.escalationModel && !run.escalatedTo,
+          run.strategy.mode !== 'deterministic' &&
+          !run.strategy.economical &&
+          !!this.#ports.escalationModel &&
+          !run.escalatedTo,
       });
 
       if (decision.action === 'stop') {
@@ -283,7 +295,9 @@ export class RunEngine {
         });
       }
     }
-    if (run.strategy.mode === 'planned' && !run.plan) {
+    // An agent that works in the repository plans inside its own loop, and asking it for a plan
+    // first would need a working directory in which it could edit: HDP does not ask.
+    if (run.strategy.mode === 'planned' && !run.plan && this.#ports.agentKind(run.provider) !== 'workspace') {
       const context = await this.#ports.assemble(run.taskId, task.contract.objective);
       let problems: string[] = [];
       for (let revision = 1; revision <= 2 && !run.plan; revision += 1) {

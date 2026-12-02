@@ -28,6 +28,7 @@ export {
 } from './managed-block.ts';
 export {
   OPENCODE_SERVER_NAME,
+  opencodeCanGuard,
   opencodeConfigWith,
   opencodeConfigWithout,
   opencodeServerConfigured,

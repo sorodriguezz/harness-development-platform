@@ -32,7 +32,7 @@ import { chatCommands } from './commands/chat.ts';
 import { contextCommands } from './commands/context.ts';
 import { coordinationCommands } from './commands/coordination.ts';
 import { extensionCommands } from './commands/extensions.ts';
-import { HDP_COMMAND, integrationCommands } from './commands/integrations.ts';
+import { HDP_COMMAND, integrationCommands, personOnlyCommands } from './commands/integrations.ts';
 import { learningCommands } from './commands/learning.ts';
 import { lifecycleCommands } from './commands/lifecycle.ts';
 import {
@@ -173,10 +173,11 @@ async function doctor(context: Context) {
   const sqlite = new DatabaseSync(':memory:');
   const sqliteVersion = (sqlite.prepare('SELECT sqlite_version() AS v').get() as { v: string }).v;
   sqlite.close();
-  const [git, claude, codex] = await Promise.all([
+  const [git, claude, codex, opencode] = await Promise.all([
     version('git', ['--version']),
     version('claude', ['--version']),
     version('codex', ['--version']),
+    version('opencode', ['--version']),
   ]);
   const workspace = harness.inspectWorkspace();
   const nodeMajor = Number(process.versions.node.split('.')[0]);
@@ -213,6 +214,11 @@ async function doctor(context: Context) {
         ok: codex !== undefined,
         detail: codex ?? 'not found (only needed for the codex providers)',
       },
+      {
+        name: 'opencode cli',
+        ok: opencode !== undefined,
+        detail: opencode ?? 'not found (only needed for the opencode providers)',
+      },
     ],
     workspace: { id: workspace.id, mode: workspace.mode, root: workspace.root, stateDir: workspace.stateDir },
     enforcement: workspace.config.enforcement,
@@ -237,10 +243,11 @@ async function doctor(context: Context) {
 
 const CORE_COMMANDS: Record<string, Command> = {
   init: {
-    usage: 'hdp init [--access none|read|write] [--agent claude-code|codex]',
+    usage:
+      'hdp init [--access none|read|write] [--agent claude-code|codex|opencode] [--model provider/model]',
     summary:
       'Resolve the workspace of the current directory; inside a lone repository, infer it without a manifest. With --agent, also leave it ready for that CLI: harness.yaml, a proposed quality profile and the integration.',
-    options: { access: { type: 'string' }, agent: { type: 'string' } },
+    options: { access: { type: 'string' }, agent: { type: 'string' }, model: { type: 'string' } },
     async run(context) {
       const harness = await context.harness();
       const agent = oneOf<IntegrationAgent>(context.values.agent, INTEGRATION_AGENTS, 'agent');
@@ -254,7 +261,11 @@ const CORE_COMMANDS: Record<string, Command> = {
       if (!agent) return harness.inspectWorkspace();
       return {
         workspace: harness.inspectWorkspace(),
-        setup: harness.integrations.setup(agent, { command: HDP_COMMAND }),
+        setup: harness.integrations.setup(agent, {
+          command: HDP_COMMAND,
+          personOnly: personOnlyCommands(context),
+          ...(typeof context.values.model === 'string' ? { model: context.values.model } : {}),
+        }),
       };
     },
     render: ((
@@ -926,6 +937,7 @@ export async function main(argv: string[]): Promise<number> {
       cwd,
       args: parsed.positionals.slice(commandWords),
       values,
+      commands: Object.keys(COMMANDS),
       harness: async () => {
         harness ??= await createHarness({ cwd, tolerant: found.command.diagnostic === true });
         return harness;

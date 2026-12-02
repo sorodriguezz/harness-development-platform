@@ -10,6 +10,8 @@ export interface Context {
   cwd: string;
   args: string[];
   values: Values;
+  /** Every command of the CLI, by name. */
+  commands: readonly string[];
   harness(): Promise<Harness>;
 }
 

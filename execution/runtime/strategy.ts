@@ -50,6 +50,24 @@ export function selectStrategy(
   };
 }
 
+/**
+ * The cheapest strategy that still ends in a verdict from the checks: the same strategy, with
+ * a single attempt, without the plan a single repository would get, and without escalating.
+ * It stops sooner, so it can end unverified where the default would have repaired; it never
+ * relaxes what verification requires.
+ */
+export function economical(strategy: ExecutionStrategy, repositoryScopeTier: number): ExecutionStrategy {
+  if (strategy.mode === 'deterministic') return strategy;
+  const coordinated = repositoryScopeTier >= 3;
+  return {
+    ...strategy,
+    mode: coordinated ? 'planned' : 'direct',
+    maxRepairs: 0,
+    economical: true,
+    reason: `economical: one attempt, no repairs and no escalation (${strategy.reason})`,
+  };
+}
+
 const planSchema = z.object({
   assumptions: z.array(z.string()).default([]),
   steps: z

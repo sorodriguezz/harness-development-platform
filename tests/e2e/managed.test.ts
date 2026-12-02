@@ -7,6 +7,7 @@ import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { NativeGovernedProvider } from '../../adapters/models/native-governed/index.ts';
 import { createHarness } from '../../platform/harness-factory/index.ts';
 import { CLI, cleanup, git, runCli, tempDir } from '../support/workspace.ts';
 
@@ -85,7 +86,7 @@ describe('hdp run "what you want"', () => {
       assert.equal((await risk('--profile', 'thorough')).risk, 'medium');
       const critical = await risk('--profile', 'critical');
       assert.equal(critical.risk, 'high');
-      const bad = await runCli(['run', REQUEST, '--profile', 'economical', '--json'], { cwd: root, env });
+      const bad = await runCli(['run', REQUEST, '--profile', 'bogus', '--json'], { cwd: root, env });
       assert.equal(bad.json.error.code, 'usage');
     }));
 });
@@ -129,4 +130,48 @@ describe('hdp chat', () => {
       assert.match(out, /profile: critical/);
       assert.match(out, /error\[usage\]: --profile must be one of/);
     }));
+});
+
+describe('the economical profile', () => {
+  const WRONG = REPLY.replace('a.start < b.end && b.start < a.end', 'a.start <= b.end && b.start < a.end');
+  // The first attempt is wrong; the second is right.
+  const attempts = async (profile: 'economical' | 'balanced') => {
+    const parent = tempDir('hdp-economical-');
+    const stateDir = tempDir('hdp-state-');
+    const root = join(parent, 'scheduling');
+    cpSync(FIXTURE, root, { recursive: true });
+    writeFileSync(join(root, TARGET), BUGGY);
+    await git(root, 'init', '-q', '-b', 'main');
+    await git(root, 'add', '-A');
+    await git(root, 'commit', '-q', '-m', 'baseline');
+    let calls = 0;
+    const harness = await createHarness({
+      cwd: root,
+      env: { ...process.env, HDP_STATE_DIR: stateDir },
+      providers: [new NativeGovernedProvider({ respond: () => (++calls === 1 ? WRONG : REPLY) })],
+    });
+    try {
+      harness.grantRepositoryAccess('scheduling', ['write', 'index']);
+      harness.assurance.approveProfile('scheduling');
+      const { run } = await harness.managed.run(REQUEST, { profile });
+      return { run, calls };
+    } finally {
+      harness.close();
+      cleanup(parent, stateDir);
+    }
+  };
+
+  it('stops after one attempt where the default repairs, and says so', async () => {
+    const economical = await attempts('economical');
+    assert.equal(economical.calls, 1);
+    assert.deepEqual([economical.run.attempts.length, economical.run.strategy.economical], [1, true]);
+    assert.notEqual(economical.run.status, 'completed');
+    assert.match(economical.run.strategy.reason, /^economical: one attempt, no repairs and no escalation/);
+    const balanced = await attempts('balanced');
+    assert.deepEqual(
+      [balanced.calls, balanced.run.status, balanced.run.stopReason],
+      [2, 'completed', 'verified'],
+    );
+    assert.equal(balanced.run.strategy.economical, undefined);
+  });
 });

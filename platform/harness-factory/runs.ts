@@ -187,13 +187,16 @@ export class RunsUseCases {
   /** Starts a run of a task and drives it until it completes, needs a person, or is blocked. */
   async start(
     taskId: Id,
-    options: { provider?: string } = {},
+    options: { provider?: string; economical?: boolean } = {},
     signal?: AbortSignal,
   ): Promise<EngineeringRun> {
     this.#guard();
     return this.#engine.start(
       taskId,
-      { provider: options.provider ?? runProvider(this.#parts.loadedConfig.config) },
+      {
+        provider: options.provider ?? runProvider(this.#parts.loadedConfig.config),
+        ...(options.economical ? { economical: true } : {}),
+      },
       signal,
     );
   }
