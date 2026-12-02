@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { HdpError } from '../../core/contracts/index.ts';
+import {
+  claudeMcpJsonWith,
+  claudeMcpJsonWithout,
+  claudeServerConfigured,
+  claudeSettingsWith,
+  claudeSettingsWithout,
+  codexConfigWith,
+  codexConfigWithout,
+  codexServerConfigured,
+  codexTrusts,
+  hasBlock,
+  importsAgentsMd,
+  MARKDOWN_BLOCK,
+  withBlock,
+  withoutBlock,
+} from './index.ts';
+
+const COMMAND = ['/usr/bin/node', '/opt/hdp/main.ts', 'mcp', 'serve', '--session'];
+const BLOCK = `${MARKDOWN_BLOCK.begin} — note -->\nline one\nline two\n${MARKDOWN_BLOCK.end}`;
+const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+const refuses = (code: string) => (error: unknown) => error instanceof HdpError && error.code === code;
+
+describe('a block HDP owns inside a file of the person', () => {
+  it('is added at the end, replaced where it is, and removed leaving the rest as it was', () => {
+    assert.equal(withBlock(undefined, BLOCK, MARKDOWN_BLOCK), `${BLOCK}\n`);
+    const mine = '# My rules\n\nAlways write tests.\n';
+    const added = withBlock(mine, BLOCK, MARKDOWN_BLOCK);
+    assert.equal(added, `${mine}\n${BLOCK}\n`);
+    assert.equal(withoutBlock(added, MARKDOWN_BLOCK), mine);
+
+    const between = `# Before\n\n${BLOCK}\n\n# After\n`;
+    const replaced = withBlock(between, BLOCK.replace('line two', 'changed'), MARKDOWN_BLOCK);
+    assert.equal(replaced, between.replace('line two', 'changed'));
+    assert.equal(withoutBlock(between, MARKDOWN_BLOCK), '# Before\n\n# After\n');
+    assert.equal(withoutBlock(`${BLOCK}\n`, MARKDOWN_BLOCK), '');
+    // Writing the same block again changes nothing.
+    assert.equal(withBlock(added, BLOCK, MARKDOWN_BLOCK), added);
+  });
+
+  it('does not take for its own an opening line that is never closed', () => {
+    const unclosed = `${MARKDOWN_BLOCK.begin} -->\ntext the person kept\n`;
+    assert.equal(hasBlock(unclosed, MARKDOWN_BLOCK), false);
+    assert.equal(withoutBlock(unclosed, MARKDOWN_BLOCK), unclosed);
+    assert.ok(withBlock(unclosed, BLOCK, MARKDOWN_BLOCK).startsWith(unclosed.trimEnd()));
+  });
+});
+
+describe('the files Claude Code reads', () => {
+  it('adds the server to .mcp.json next to the servers already there, and takes only it out', () => {
+    const created = JSON.parse(claudeMcpJsonWith(undefined, COMMAND, { HDP_STATE_DIR: '/state' }));
+    assert.deepEqual(created, {
+      mcpServers: {
+        hdp: {
+          type: 'stdio',
+          command: '/usr/bin/node',
+          args: COMMAND.slice(1),
+          env: { HDP_STATE_DIR: '/state' },
+        },
+      },
+    });
+    assert.equal(claudeMcpJsonWithout(json(created)), undefined);
+
+    const theirs = json({ note: 'kept', mcpServers: { tickets: { command: 'tickets-mcp' } }, last: 1 });
+    const merged = claudeMcpJsonWith(theirs, COMMAND);
+    assert.equal(claudeServerConfigured(merged), true);
+    assert.equal('env' in JSON.parse(merged).mcpServers.hdp, false);
+    assert.equal(claudeMcpJsonWithout(merged), theirs);
+    assert.equal(claudeServerConfigured(theirs), false);
+  });
+
+  it('accepts the server and allows its tools in the settings of the person, and undoes exactly that', () => {
+    assert.deepEqual(JSON.parse(claudeSettingsWith(undefined)), {
+      permissions: { allow: ['mcp__hdp'] },
+      enabledMcpjsonServers: ['hdp'],
+    });
+    assert.equal(claudeSettingsWithout(claudeSettingsWith(undefined)), undefined);
+
+    const theirs = json({
+      permissions: { allow: ['Bash(npm test)'], deny: ['Read(.env)'] },
+      enabledMcpjsonServers: ['tickets'],
+      model: 'sonnet',
+    });
+    const merged = claudeSettingsWith(theirs);
+    assert.deepEqual(JSON.parse(merged).permissions.allow, ['Bash(npm test)', 'mcp__hdp']);
+    assert.deepEqual(JSON.parse(merged).enabledMcpjsonServers, ['tickets', 'hdp']);
+    assert.equal(claudeSettingsWith(merged), merged, 'adding twice adds once');
+    assert.equal(claudeSettingsWithout(merged), theirs);
+  });
+
+  it('leaves alone a file that is not what it should be', () => {
+    assert.throws(() => claudeMcpJsonWith('{ not json', COMMAND), refuses('invalid-config'));
+    assert.throws(() => claudeMcpJsonWith('[1, 2]', COMMAND), refuses('invalid-config'));
+    assert.throws(() => claudeSettingsWith('"text"'), refuses('invalid-config'));
+    assert.equal(claudeServerConfigured('{ not json'), false);
+  });
+
+  it('knows when CLAUDE.md takes its instructions from AGENTS.md', () => {
+    assert.equal(importsAgentsMd('# Project\n\n@AGENTS.md\n'), true);
+    assert.equal(importsAgentsMd('See AGENTS.md for more.\n'), false);
+    assert.equal(importsAgentsMd(undefined), false);
+  });
+});
+
+describe('the files Codex reads', () => {
+  it('writes the server as the last table of the project configuration and removes only it', () => {
+    const created = codexConfigWith(undefined, COMMAND, { approveTools: true });
+    assert.match(created, /^# hdp:begin .*\n\[mcp_servers\.hdp\]\ncommand = "\/usr\/bin\/node"\n/);
+    assert.match(created, /\nargs = \["\/opt\/hdp\/main\.ts", "mcp", "serve", "--session"\]\n/);
+    assert.match(created, /\ntool_timeout_sec = 3600\ndefault_tools_approval_mode = "approve"\n# hdp:end\n$/);
+    assert.equal(codexServerConfigured(created), true);
+    assert.equal(codexConfigWithout(created), undefined);
+
+    const theirs = 'model = "gpt-5"\n\n[mcp_servers.tickets]\ncommand = "tickets-mcp"\n';
+    const merged = codexConfigWith(theirs, COMMAND, {
+      approveTools: false,
+      environment: { HDP_STATE_DIR: '/state dir' },
+    });
+    assert.ok(merged.startsWith(`${theirs}\n# hdp:begin`));
+    assert.equal(merged.includes('default_tools_approval_mode'), false);
+    assert.match(merged, /\nenv = \{ HDP_STATE_DIR = "\/state dir" \}\n# hdp:end\n$/);
+    assert.equal(codexConfigWithout(merged), theirs);
+    // Written again, the block is still one and still last.
+    const again = codexConfigWith(`${merged}\n[profiles.fast]\nmodel = "mini"\n`, COMMAND, {
+      approveTools: true,
+    });
+    assert.equal(again.match(/\[mcp_servers\.hdp\]/g)?.length, 1);
+    assert.match(again, /\[profiles\.fast\]\nmodel = "mini"\n\n# hdp:begin/);
+  });
+
+  it('refuses to shadow a server of the same name that the person declared', () => {
+    for (const theirs of [
+      '[mcp_servers.hdp]\ncommand = "something-else"\n',
+      '[mcp_servers."hdp"]\ncommand = "x"\n',
+      '[mcp_servers.hdp.env]\nA = "1"\n',
+    ])
+      assert.throws(() => codexConfigWith(theirs, COMMAND, { approveTools: true }), refuses('conflict'));
+    assert.doesNotThrow(() =>
+      codexConfigWith('[mcp_servers.hdp_other]\ncommand = "x"\n', COMMAND, { approveTools: true }),
+    );
+  });
+
+  it('reads whether the person trusts a project, and never assumes it', () => {
+    const config = [
+      'model = "gpt-5"',
+      '[projects."/work/app"]',
+      'trust_level = "trusted"',
+      '[projects."/work/other"]',
+      'trust_level = "untrusted"',
+      '[projects."/work/bare"]',
+      '[mcp_servers.x]',
+      'trust_level = "trusted"',
+    ].join('\n');
+    assert.equal(codexTrusts(config, '/work/app'), true);
+    assert.equal(codexTrusts(config, '/work/other'), false);
+    assert.equal(codexTrusts(config, '/work/bare'), false, 'a key of the next table is not its own');
+    assert.equal(codexTrusts(config, '/work/unknown'), false);
+    assert.equal(codexTrusts(undefined, '/work/app'), false);
+  });
+});

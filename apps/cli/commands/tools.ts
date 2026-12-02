@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { HdpError, type OperationStatus } from '../../../core/contracts/index.ts';
-import type { Harness } from '../../../platform/harness-factory/index.ts';
-import { serveMcp } from '../../mcp-server/index.ts';
+import { createHarness, type Harness } from '../../../platform/harness-factory/index.ts';
+import { serveMcp, serveSession } from '../../mcp-server/index.ts';
 import { fields, table } from '../render.ts';
 import { type Command, type Context, integer, list, oneOf, required, text } from '../shared.ts';
 
@@ -439,17 +439,23 @@ export const toolCommands: Record<string, Command> = {
     exitCode: runExit as Command['exitCode'],
   },
   'mcp serve': {
-    usage: 'hdp mcp serve [--task ID]',
+    usage: 'hdp mcp serve [--task ID | --session [--agent ID]]',
     summary:
-      'Serve HDP to an external agent as an MCP server over stdio: six tools, whatever the size of the catalog.',
-    options: { task: { type: 'string' } },
+      'Serve HDP as an MCP server over stdio: to the agent of one task, its catalog of tools; with --session, to the coding agent you work with, the tools to open, verify and delegate tasks.',
+    options: { task: { type: 'string' }, session: { type: 'boolean' }, agent: { type: 'string' } },
     async run(context) {
+      const streams = { input: process.stdin, output: process.stdout };
       const taskId = text(context.values.task);
-      await serveMcp(await context.harness(), {
-        ...(taskId ? { taskId } : {}),
-        input: process.stdin,
-        output: process.stdout,
-      });
+      if (context.values.session === true) {
+        if (taskId) throw new HdpError('usage', '--session opens its own tasks: it does not take --task');
+        await serveSession({
+          ...streams,
+          agentId: text(context.values.agent) ?? 'agent:session',
+          open: () => createHarness({ cwd: context.cwd }),
+        });
+        return undefined;
+      }
+      await serveMcp(await context.harness(), { ...(taskId ? { taskId } : {}), ...streams });
       return undefined;
     },
   },

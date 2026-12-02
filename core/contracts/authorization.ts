@@ -41,6 +41,7 @@ export const ACTIONS = [
   'memory.promote',
   'meta.use',
   'harness.promote',
+  'agent.integrate',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 

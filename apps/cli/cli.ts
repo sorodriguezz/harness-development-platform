@@ -28,6 +28,7 @@ import { assuranceCommands } from './commands/assurance.ts';
 import { contextCommands } from './commands/context.ts';
 import { coordinationCommands } from './commands/coordination.ts';
 import { extensionCommands } from './commands/extensions.ts';
+import { integrationCommands } from './commands/integrations.ts';
 import { learningCommands } from './commands/learning.ts';
 import { lifecycleCommands } from './commands/lifecycle.ts';
 import {
@@ -795,6 +796,7 @@ const COMMANDS: Record<string, Command> = {
   ...lifecycleCommands,
   ...learningCommands,
   ...metaCommands,
+  ...integrationCommands,
 };
 
 function accessList(

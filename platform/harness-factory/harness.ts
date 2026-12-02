@@ -92,11 +92,13 @@ import { ContextUseCases } from './context.ts';
 import { CoordinationUseCases } from './coordination.ts';
 import { ExtensionsUseCases } from './extensions.ts';
 import { FeedbackUseCases } from './feedback.ts';
+import { IntegrationUseCases } from './integrations.ts';
 import { LearningUseCases } from './learning.ts';
 import { LifecycleUseCases } from './lifecycle.ts';
 import { MaintenanceUseCases } from './maintenance.ts';
 import { MetaUseCases } from './meta.ts';
 import { RunsUseCases } from './runs.ts';
+import { SessionUseCases } from './session.ts';
 import { SkillRouter } from './skill-router.ts';
 import { SystemsUseCases } from './systems.ts';
 import { TechnologyUseCases } from './technology.ts';
@@ -255,6 +257,10 @@ export class Harness {
   readonly feedback: FeedbackUseCases;
   /** What has gone stale, what may be cleaned, backups of the state and the audit of the installation. */
   readonly maintenance: MaintenanceUseCases;
+  /** The few engineering tools a coding agent the user already works with is given. */
+  readonly session: SessionUseCases;
+  /** Letting the coding agent the user already works with use HDP: its files in the project. */
+  readonly integrations: IntegrationUseCases;
 
   constructor(parts: HarnessParts) {
     this.#parts = parts;
@@ -335,6 +341,14 @@ export class Harness {
       () => this.#principal,
       () => this.harnessLockHash(),
     );
+    this.integrations = new IntegrationUseCases(parts, () => this.#principal);
+    this.session = new SessionUseCases(parts, {
+      createTask: (input) => this.createTask(input),
+      context: this.context,
+      assurance: this.assurance,
+      technology: this.technology,
+      runs: this.runs,
+    });
   }
 
   get workspace(): ResolvedWorkspace {

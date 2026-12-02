@@ -48,6 +48,7 @@ const AGENT_FORBIDDEN: Action[] = [
   'memory.promote',
   'meta.use',
   'harness.promote',
+  'agent.integrate',
   'repository.merge',
   'repository.deploy',
 ];

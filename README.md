@@ -365,7 +365,59 @@ pnpm check     # tipos + lint
 pnpm test      # unitarias, arquitectura, adversariales y E2E (no gasta tokens)
 ```
 
-## Uso
+## Usarlo desde Claude Code o Codex
+
+El uso previsto es seguir con el agente que ya usas. HDP se suma a su sesión como un servidor
+MCP y unas pocas líneas en su archivo de instrucciones.
+
+```bash
+alias hdp="node $(pwd)/apps/cli/main.ts"
+
+cd mi-proyecto
+hdp init --access write                  # una vez: HDP puede leer y escribir este repositorio
+hdp quality init mi-proyecto --write     # una vez: propone los checks a partir de tus scripts
+hdp quality approve mi-proyecto          # y tú apruebas con cuáles se juzga un cambio
+hdp integrate claude-code                # o: hdp integrate codex
+claude                                   # trabajas como siempre
+```
+
+Desde ahí el agente tiene seis herramientas, y con ellas dos formas de trabajar:
+
+| Herramienta | Qué hace |
+|---|---|
+| `task_open` | Abre una tarea para lo que pediste: la clasifica (complejidad, riesgo) y fija su alcance |
+| `task_context` | Las reglas del proyecto, el contrato de la tarea y el código que importa, dentro de un presupuesto de tokens |
+| `task_verify` | Verifica los archivos como están: alcance, checks del repositorio y pruebas. Responde PASSED, FAILED o ERROR |
+| `task_delegate` | Entrega la tarea entera al runtime de HDP (ver abajo) |
+| `dependency_check` | Evalúa un paquete antes de añadirlo: existencia, vulnerabilidades, licencia, soporte |
+| `docs_resolve` | Documentación de un paquete en la versión exacta que el repositorio resuelve |
+
+- **Integrado.** El agente edita. Abre la tarea, cambia el código y pide `task_verify`; el
+  trabajo está hecho solo cuando HDP responde PASSED. El veredicto sale de ejecutar los
+  checks, no de lo que el agente diga.
+- **Delegado.** El agente llama a `task_delegate` y HDP ejecuta la tarea en una copia
+  aislada, con el agente de `agents.runs` y dentro del presupuesto de la tarea. El resultado
+  queda esperando: lo ves con `hdp run patch RUN-0001` y lo aplicas con `hdp apply RUN-0001`.
+
+Lo que conviene saber:
+
+- `hdp integrate` escribe archivos del proyecto que puedes leer (`.mcp.json` y
+  `.claude/settings.local.json`, o `.codex/config.toml`, más un bloque en `CLAUDE.md` o
+  `AGENTS.md`). `hdp integrate <agente> --remove` quita exactamente lo que puso, y
+  `hdp integrate` sin argumentos muestra qué está integrado.
+- Por defecto las herramientas de HDP corren sin que el agente pregunte cada vez. Con
+  `--ask`, pregunta.
+- Codex solo lee la configuración de un proyecto en el que confías: la primera vez abre
+  `codex` ahí y acepta.
+- Ninguna herramienta aprueba, aplica, concede acceso ni amplía un presupuesto. Eso lo
+  escribes tú (ver «Lo que decide una persona»).
+- HDP no ve lo que tu agente gasta por su cuenta en la conversación. Mide y limita lo que
+  ejecuta él mismo: el modo delegado.
+
+El diseño y las pruebas contra los CLI reales están en
+[ADR-021](docs/adr/021-agent-sessions.md).
+
+## Uso desde la terminal
 
 ```bash
 alias hdp="node $(pwd)/apps/cli/main.ts"

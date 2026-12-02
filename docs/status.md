@@ -253,7 +253,7 @@ las cadenas de los fixtures del benchmark.
 
 El responsable delegó las 43 decisiones pendientes y las mejoras propuestas. Qué se decidió
 y por qué está en [`docs/backlog.md`](backlog.md); lo estructural, en los ADR 018 a 020 y en
-las ampliaciones de 015 y 016.
+las ampliaciones de 015 y 016. El uso desde Claude Code y Codex, en el ADR 021.
 
 | Incremento | Qué cambió | Commit |
 |---|---|---|
@@ -262,9 +262,10 @@ las ampliaciones de 015 y 016.
 | Medir con ruido | Repeticiones por escenario en experimentos y evaluaciones de skills; con un proveedor no determinista, menos de 3 repeticiones dejan inconclusa una comparación favorable; presupuesto por brazo | `af0f1e5` |
 | Agente acotado y contexto con memoria | El agente del CLI se lee turno a turno y se detiene donde termina el presupuesto; el optimizador no envía experiencias fuera sin permiso; memoria verificada en el contexto de la tarea; el check de un incidente se propone al perfil de calidad. (Incluía un proveedor por API, retirado después) | `0f0a0bd` |
 | Personas | `hdp grant list/revoke`, `hdp repo revoke`, `hdp budget unblock`; separación de funciones opcional; registries aprobados que solo se estrechan; `hdp lifecycle report --within`; evidencia de un lote que caduca si cambia el perfil o la receta; una salida larga nombra lo que falló | `3ce6c1f` |
-| CLI con suscripción | Adaptador del Codex CLI (`codex`, `codex-agent`); `agents.runs` nombra al que ejecuta las tareas; el presupuesto de una tarea permite lo que cada llamada del CLI relee; se retira el proveedor por API | este commit |
+| CLI con suscripción | Adaptador del Codex CLI (`codex`, `codex-agent`); `agents.runs` nombra al que ejecuta las tareas; el presupuesto de una tarea permite lo que cada llamada del CLI relee; se retira el proveedor por API | `ca203f7` |
+| Dentro del agente que ya se usa | Superficie de sesión por MCP con seis herramientas (`hdp mcp serve --session`): abrir tarea, contexto, verificar, delegar, dependencias y documentación; `hdp integrate claude-code\|codex [--remove] [--ask]` escribe y quita los archivos del proyecto; el harness se abre en cada llamada (ADR-021, D-45, D-46) | este commit |
 
-Suite al cerrar: **905 pruebas, 902 pasan, 0 fallan, 3 omitidas** (las del sandbox de
+Suite al cerrar: **936 pruebas, 933 pasan, 0 fallan, 3 omitidas** (las del sandbox de
 contenedor: Docker no responde en esta máquina). `pnpm check` sin errores.
 
 Ejecuciones reales (gastan suscripción), todas la corrección T2 de `fixtures/scheduling`:
@@ -278,6 +279,14 @@ Ejecuciones reales (gastan suscripción), todas la corrección T2 de `fixtures/s
 
 Tras la de Codex el presupuesto por defecto suma también el contexto que el agente relee
 (T2 con Codex: 209.400); esa cifra no se volvió a ejecutar.
+
+Integración, la misma corrección en un proyecto con `hdp integrate` recién ejecutado:
+
+| CLI anfitrión | Modo | Resultado | Lo que HDP midió |
+|---|---|---|---|
+| Claude Code 2.1.334 | integrado: `task_open`, edita, `task_verify` | PASSED, 12 s | nada: lo gasta el anfitrión (L-146) |
+| Claude Code 2.1.334 | delegado: `task_open`, `task_delegate` | run verificado y aplicado con `hdp apply`, 18 s | 28.157 tokens de 93.800 |
+| Codex 0.172.0 | integrado: `task_open`, `task_context`, edita, `task_verify` | PASSED | nada: lo gasta el anfitrión |
 
 Lo que no se hizo y por qué: nada que requiera instalar software, publicar o gastar la
 suscripción a escala. La lista está en «Lo que solo puede hacer el responsable» de

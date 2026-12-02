@@ -1,0 +1,343 @@
+// `hdp integrate`: a person lets the coding agent they already use work with HDP. It writes
+// files of the project that can be read, keeps what was the person's, and takes out exactly
+// what it put in.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { McpClient } from '../../adapters/mcp/index.ts';
+import { createHarness, SESSION_TOOLS } from '../../platform/harness-factory/index.ts';
+import { CLI, cleanup, git, makeRepository, makeWorkspace, runCli, tempDir } from '../support/workspace.ts';
+
+const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+
+async function project(files: Record<string, string> = {}) {
+  const parent = tempDir('hdp-integrate-');
+  const stateDir = tempDir('hdp-state-');
+  const codexHome = tempDir('hdp-codex-home-');
+  const root = await makeRepository(parent, 'app');
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(root, path, '..'), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+  // Some of these a person's own git configuration may ignore: commit what git sees.
+  await git(root, 'add', '-A');
+  if (await git(root, 'status', '--porcelain')) await git(root, 'commit', '-q', '-m', 'files of the person');
+  const env = { ...process.env, HDP_STATE_DIR: stateDir, CODEX_HOME: codexHome };
+  const read = (path: string) =>
+    existsSync(join(root, path)) ? readFileSync(join(root, path), 'utf8') : undefined;
+  const hdp = async (...args: string[]) => {
+    const result = await runCli([...args, '--json'], { cwd: root, env });
+    return {
+      ...result,
+      changes: Object.fromEntries(
+        (result.json?.files ?? []).map((file: { path: string; change: string }) => [file.path, file.change]),
+      ),
+    };
+  };
+  return {
+    root,
+    env,
+    stateDir,
+    codexHome,
+    read,
+    hdp,
+    status: async () => (await git(root, 'status', '--short')).split('\n').filter(Boolean),
+    dispose: () => cleanup(parent, stateDir, codexHome),
+  };
+}
+
+type Project = Awaited<ReturnType<typeof project>>;
+
+async function using(files: Record<string, string>, body: (context: Project) => Promise<void>) {
+  const context = await project(files);
+  try {
+    await body(context);
+  } finally {
+    context.dispose();
+  }
+}
+
+describe('hdp integrate claude-code', () => {
+  it('writes the server, accepts it, tells the agent how to work, and the server it names answers', () =>
+    using({}, async ({ root, stateDir, read, hdp, status }) => {
+      const exclude = read('.git/info/exclude');
+      const result = await hdp('integrate', 'claude-code');
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(result.changes, {
+        '.mcp.json': 'created',
+        '.claude/settings.local.json': 'created',
+        'CLAUDE.md': 'created',
+        '.git/info/exclude': 'updated',
+      });
+      const server = JSON.parse(read('.mcp.json') ?? '').mcpServers.hdp;
+      assert.deepEqual(server, {
+        type: 'stdio',
+        command: process.execPath,
+        args: [CLI, 'mcp', 'serve', '--session', '--agent', 'claude-code'],
+        // The agent starts the server; it must find the state the person's shell uses.
+        env: { HDP_STATE_DIR: stateDir },
+      });
+      assert.deepEqual(JSON.parse(read('.claude/settings.local.json') ?? ''), {
+        permissions: { allow: ['mcp__hdp'] },
+        enabledMcpjsonServers: ['hdp'],
+      });
+      const instructions = read('CLAUDE.md') ?? '';
+      assert.match(instructions, /^<!-- hdp:begin/);
+      assert.match(
+        instructions,
+        /call `task_open`[\s\S]*call `task_verify`[\s\S]*Do not run them\.\n<!-- hdp:end -->\n$/,
+      );
+      // Instructions are read on every session of the agent: they stay short.
+      assert.ok(instructions.length < 1_400, String(instructions.length));
+      // Files of this machine stay out of the repository, and so out of the change of a task.
+      assert.deepEqual(await status(), ['?? CLAUDE.md']);
+
+      // Started exactly as the file says, from the project, it is the session server.
+      const client = new McpClient({
+        command: [server.command, ...server.args],
+        env: { ...(process.env as Record<string, string>), ...server.env },
+        cwd: root,
+      });
+      try {
+        assert.deepEqual(
+          (await client.listTools()).map((tool) => tool.name),
+          SESSION_TOOLS.map((tool) => tool.name),
+        );
+      } finally {
+        await client.close();
+      }
+
+      const again = await hdp('integrate', 'claude-code');
+      assert.ok(
+        Object.values(again.changes).every((change) => change === 'unchanged'),
+        JSON.stringify(again.changes),
+      );
+
+      const removed = await hdp('integrate', 'claude-code', '--remove');
+      assert.deepEqual(removed.changes, {
+        '.mcp.json': 'removed',
+        '.claude/settings.local.json': 'removed',
+        'CLAUDE.md': 'removed',
+        '.git/info/exclude': 'updated',
+      });
+      assert.equal(read('.git/info/exclude'), exclude);
+      assert.deepEqual(await status(), []);
+      const nothing = await hdp('integrate', 'claude-code', '--remove');
+      assert.match(nothing.json.notes[0], /was not integrated here: nothing was changed/);
+    }));
+
+  it("keeps what was the person's in every file, and gives it back as it was", () => {
+    const theirs = {
+      '.mcp.json': json({ mcpServers: { tickets: { command: 'tickets-mcp' } } }),
+      '.claude/settings.local.json': json({ permissions: { allow: ['Bash(npm test)'] }, model: 'sonnet' }),
+      'CLAUDE.md': '# App\n\nUse pnpm, never npm.\n',
+    };
+    return using(theirs, async ({ read, hdp }) => {
+      const result = await hdp('integrate', 'claude-code');
+      assert.deepEqual(
+        [
+          result.changes['.mcp.json'],
+          result.changes['.claude/settings.local.json'],
+          result.changes['CLAUDE.md'],
+        ],
+        ['updated', 'updated', 'updated'],
+      );
+      assert.deepEqual(Object.keys(JSON.parse(read('.mcp.json') ?? '').mcpServers), ['tickets', 'hdp']);
+      assert.deepEqual(JSON.parse(read('.claude/settings.local.json') ?? '').permissions.allow, [
+        'Bash(npm test)',
+        'mcp__hdp',
+      ]);
+      assert.ok(read('CLAUDE.md')?.startsWith('# App\n\nUse pnpm, never npm.\n\n<!-- hdp:begin'));
+      await hdp('integrate', 'claude-code', '--remove');
+      for (const [path, content] of Object.entries(theirs)) assert.equal(read(path), content, path);
+    });
+  });
+
+  it('with --ask leaves it to Claude Code to ask before each tool', () =>
+    using({}, async ({ read, hdp }) => {
+      const result = await hdp('integrate', 'claude-code', '--ask');
+      assert.equal(read('.claude/settings.local.json'), undefined);
+      assert.ok(read('.mcp.json'));
+      assert.match(
+        result.json.notes.join('\n'),
+        /will ask before it starts the server and before each of its tools/,
+      );
+      // Asked for after having allowed them, it takes the allowance back.
+      await hdp('integrate', 'claude-code');
+      assert.ok(read('.claude/settings.local.json'));
+      await hdp('integrate', 'claude-code', '--ask');
+      assert.equal(read('.claude/settings.local.json'), undefined);
+    }));
+
+  it('changes nothing at all when a file of the person cannot be read as what it should be', () =>
+    using({ '.claude/settings.local.json': '{ "permissions": ' }, async ({ read, hdp, status }) => {
+      const result = await hdp('integrate', 'claude-code');
+      assert.notEqual(result.code, 0);
+      assert.equal(result.json.error.code, 'invalid-config');
+      assert.match(result.json.error.message, /\.claude\/settings\.local\.json is not valid JSON/);
+      assert.equal(read('.mcp.json'), undefined);
+      assert.equal(read('CLAUDE.md'), undefined);
+      assert.equal(read('.claude/settings.local.json'), '{ "permissions": ');
+      assert.deepEqual(await status(), []);
+    }));
+});
+
+describe('hdp integrate codex', () => {
+  it('writes the server in the configuration of the project and says that Codex must trust the project', () =>
+    using({ '.codex/config.toml': 'model = "gpt-5"\n' }, async ({ root, codexHome, stateDir, read, hdp }) => {
+      const result = await hdp('integrate', 'codex');
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(result.changes, {
+        '.codex/config.toml': 'updated',
+        'AGENTS.md': 'created',
+        '.git/info/exclude': 'updated',
+      });
+      assert.equal(
+        read('.codex/config.toml'),
+        [
+          'model = "gpt-5"',
+          '',
+          '# hdp:begin — written by `hdp integrate codex`; edit outside this block',
+          '[mcp_servers.hdp]',
+          `command = ${JSON.stringify(process.execPath)}`,
+          `args = [${[CLI, 'mcp', 'serve', '--session', '--agent', 'codex'].map((arg) => JSON.stringify(arg)).join(', ')}]`,
+          'tool_timeout_sec = 3600',
+          'default_tools_approval_mode = "approve"',
+          `env = { HDP_STATE_DIR = ${JSON.stringify(stateDir)} }`,
+          '# hdp:end',
+          '',
+        ].join('\n'),
+      );
+      assert.match(read('AGENTS.md') ?? '', /^<!-- hdp:begin[\s\S]*<!-- hdp:end -->\n$/);
+      assert.match(result.json.notes.join('\n'), /only in a project you have trusted/);
+
+      // Trust is the person's to give, in their own configuration. Once given, nothing to say.
+      writeFileSync(
+        join(codexHome, 'config.toml'),
+        `[projects.${JSON.stringify(root)}]\ntrust_level = "trusted"\n`,
+      );
+      const trusted = await hdp('integrate', 'codex', '--ask');
+      assert.doesNotMatch(trusted.json.notes.join('\n'), /trusted/);
+      assert.equal(read('.codex/config.toml')?.includes('default_tools_approval_mode'), false);
+      assert.equal(readFileSync(join(codexHome, 'config.toml'), 'utf8').includes('mcp_servers'), false);
+
+      const removed = await hdp('integrate', 'codex', '--remove');
+      assert.deepEqual(removed.changes, {
+        '.codex/config.toml': 'updated',
+        'AGENTS.md': 'removed',
+        '.git/info/exclude': 'updated',
+      });
+      assert.equal(read('.codex/config.toml'), 'model = "gpt-5"\n');
+    }));
+
+  it('refuses to replace a server named hdp that the person declared', () => {
+    const theirs = '[mcp_servers.hdp]\ncommand = "another-hdp"\n';
+    return using({ '.codex/config.toml': theirs }, async ({ read, hdp }) => {
+      const result = await hdp('integrate', 'codex');
+      assert.equal(result.json.error.code, 'conflict');
+      assert.equal(read('.codex/config.toml'), theirs);
+      assert.equal(read('AGENTS.md'), undefined);
+    });
+  });
+});
+
+describe('two agents in one project', () => {
+  it('share one copy of the instructions when CLAUDE.md takes them from AGENTS.md', () =>
+    using(
+      { 'CLAUDE.md': '@AGENTS.md\n', 'AGENTS.md': '# App\n\nRules of the team.\n' },
+      async ({ read, hdp, status }) => {
+        const claude = await hdp('integrate', 'claude-code');
+        assert.equal(claude.changes['AGENTS.md'], 'updated');
+        assert.equal('CLAUDE.md' in claude.changes, false);
+        const codex = await hdp('integrate', 'codex');
+        assert.equal(codex.changes['AGENTS.md'], 'unchanged');
+        assert.equal(read('AGENTS.md')?.match(/hdp:begin/g)?.length, 1);
+        assert.equal(read('CLAUDE.md'), '@AGENTS.md\n');
+        assert.deepEqual(await status(), ['M AGENTS.md']);
+        assert.match(
+          read('.git/info/exclude') ?? '',
+          /\/\.mcp\.json\n\/\.claude\/settings\.local\.json\n\/\.codex\/config\.toml\n# hdp:end/,
+        );
+
+        const listed = await hdp('integrate');
+        assert.deepEqual(
+          listed.json.map((row: { agent: string; configured: boolean; instructions: string }) => [
+            row.agent,
+            row.configured,
+            row.instructions,
+          ]),
+          [
+            ['claude-code', true, 'AGENTS.md'],
+            ['codex', true, 'AGENTS.md'],
+          ],
+        );
+
+        // The instructions stay while one of the two still reads them.
+        const first = await hdp('integrate', 'claude-code', '--remove');
+        assert.equal('AGENTS.md' in first.changes, false);
+        assert.match(read('AGENTS.md') ?? '', /hdp:begin/);
+        assert.match(read('.git/info/exclude') ?? '', /hdp:begin[^\n]*\n\/\.codex\/config\.toml\n# hdp:end/);
+        const second = await hdp('integrate', 'codex', '--remove');
+        assert.equal(second.changes['AGENTS.md'], 'updated');
+        assert.equal(read('AGENTS.md'), '# App\n\nRules of the team.\n');
+        assert.deepEqual(await status(), []);
+      },
+    ));
+});
+
+describe('integrating is a decision of a person, on record', () => {
+  it('is journaled with the files it changed, and an agent cannot do it', () =>
+    using({}, async ({ root, env, hdp }) => {
+      await hdp('integrate', 'claude-code');
+      await hdp('integrate', 'claude-code', '--remove');
+      const audit = await runCli(
+        ['audit', '--type', 'integration.configured,integration.removed', '--json'],
+        { cwd: root, env },
+      );
+      assert.deepEqual(
+        audit.json.map((event: { type: string; payload: { agent: string; files: unknown[] } }) => [
+          event.type,
+          event.payload.agent,
+          event.payload.files.length,
+        ]),
+        [
+          ['integration.configured', 'claude-code', 4],
+          ['integration.removed', 'claude-code', 4],
+        ],
+      );
+      const unknown = await hdp('integrate', 'cursor');
+      assert.equal(unknown.json.error.code, 'usage');
+
+      const harness = await createHarness({ cwd: root, env });
+      try {
+        const decision = harness
+          .audit({ types: ['authorization.allowed'] })
+          .filter((event) => event.payload.action === 'agent.integrate');
+        assert.ok(decision.length >= 2);
+      } finally {
+        harness.close();
+      }
+    }));
+
+  it('works at the root of a workspace of several repositories, which is not a repository itself', async () => {
+    const workspace = await makeWorkspace(2);
+    try {
+      const result = await runCli(['integrate', 'claude-code', '--json'], {
+        cwd: workspace.root,
+        env: workspace.env,
+      });
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(
+        result.json.files.map((file: { path: string }) => file.path),
+        ['.mcp.json', '.claude/settings.local.json', 'CLAUDE.md'],
+      );
+      assert.match(
+        result.json.notes.join('\n'),
+        /name paths of this machine: keep them out of version control/,
+      );
+    } finally {
+      workspace.dispose();
+    }
+  });
+});

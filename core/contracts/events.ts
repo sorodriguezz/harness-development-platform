@@ -120,7 +120,10 @@ export type EventType =
   | 'maintenance.cleaned'
   | 'state.backed-up'
   | 'state.restored'
-  | 'audit.completed';
+  | 'audit.completed'
+  | 'session.requested'
+  | 'integration.configured'
+  | 'integration.removed';
 
 export interface EventInput {
   type: EventType;

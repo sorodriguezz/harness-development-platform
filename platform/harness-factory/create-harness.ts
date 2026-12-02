@@ -143,6 +143,7 @@ const LOCAL_OWNER_LAYER: PolicyLayer = {
       'memory.promote',
       'meta.use',
       'harness.promote',
+      'agent.integrate',
     ] as const
   ).map((action) => ({
     id: `local-owner.${action}`,

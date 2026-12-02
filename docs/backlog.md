@@ -7,7 +7,8 @@ El 2026-12-02 el responsable del proyecto delegó las decisiones pendientes y la
 propuestas. Las tablas dicen qué se decidió, por qué y en qué estado quedó cada una. Las
 decisiones estructurales están además en `docs/adr/` (018 a 020, y las ampliaciones de 015 y
 016). El mismo día precisó que HDP se usa con los CLI de suscripción y no con API por clave
-(D-02, D-44).
+(D-02, D-44), y describió el uso previsto: seguir usando `claude` o `codex` con HDP integrado
+(D-45, D-46, ADR-021).
 
 ## Lo que solo puede hacer el responsable
 
@@ -17,6 +18,8 @@ software, gastar la suscripción de Claude o publicar, y por eso no se hicieron.
 | Acción | Para qué | Decisiones |
 |---|---|---|
 | Instalar el CLI de Gemini (u otro CLI con suscripción) si se quiere usar con HDP | Solo hay adaptadores para los CLI instalados y probados de verdad en esta máquina: `claude` y `codex`. `opencode` está instalado pero no tiene adaptador todavía | D-44 |
+| Ejecutar `hdp integrate claude-code` o `hdp integrate codex` en cada proyecto donde se quiera | Deja que ese agente use HDP ahí. Es una decisión de la persona; un agente no puede tomarla | D-45 |
+| Con Codex, confiar en el proyecto la primera vez (abrir `codex` ahí y aceptar) | Codex ignora la configuración de un proyecto en el que la persona no ha confiado. HDP no toca la configuración personal de Codex | D-45 |
 | Instalar un JDK y Maven | Verificar de verdad el pack de Java; hoy sus comandos se prueban contra un doble | D-21 |
 | Encender Docker y tener una imagen local con el toolchain | Ejecutar las 3 pruebas omitidas del sandbox de contenedor. En macOS ya no hace falta para estar aislado | D-06 |
 | Autorizar un gasto de suscripción para medir a escala | Ejecutar el benchmark de eficiencia y un experimento con repeticiones (3 o más por escenario). Una sola tarea T2 con Codex gasta unos 176.000 tokens brutos | D-37, D-34 |
@@ -76,6 +79,8 @@ local como camino soportado; se indica cuándo convendría cambiarlo) o **Del re
 | D-42 | 12 | Copias del estado | `hdp maintenance backup` y `hdp maintenance restore` (verifica la copia y guarda lo que reemplaza). Frecuencia y destino son de quien opera: HDP no programa tareas | Implementado |
 | D-43 | 12 | Declarar la v9.0 implementada | No se declara completa. Sí se declara: los 12 MVP con su Definition of Done como pruebas, un proveedor estricto, aislamiento real en macOS e instalación certificable. Falta validarla con un modelo real a escala (D-37). Ver `docs/audit-v9.0.md` | Registrado |
 | D-44 | – | Para qué proveedores se construye | Para los CLI que el responsable usa con su suscripción. Solo se escribe un adaptador para un CLI instalado que se pueda ejercitar de verdad: hoy `claude` (2.1.334) y `codex` (0.172.0). `agents.runs` nombra el que ejecuta las tareas; `agents.default`, el de las inferencias sueltas | Implementado |
+| D-45 | – | Cómo se usa HDP desde el agente que ya se usa | Como servidor MCP de **sesión** (`hdp mcp serve --session`) con seis herramientas: abrir una tarea, pedir su contexto, verificar, delegar la tarea entera, admitir una dependencia y resolver documentación. Corre con la autoridad de la persona que lo activó y lo acota la superficie: no aprueba, no aplica, no concede acceso ni amplía presupuestos, y el agente no dimensiona su propia tarea. `hdp integrate claude-code\|codex [--remove]` escribe los archivos del proyecto. Verificado contra Claude Code y Codex reales (ADR-021) | Implementado |
+| D-46 | – | Si el agente pregunta antes de cada herramienta de HDP | Por defecto no: integrar ya es la decisión, y ninguna herramienta de la sesión cambia los archivos de la persona ni decide por ella. `hdp integrate <agente> --ask` deja que el agente pregunte cada vez | Implementado |
 
 ## Límites conocidos
 
@@ -226,6 +231,12 @@ local como camino soportado; se indica cuándo convendría cambiarlo) o **Del re
 | L-143 | – | El agente de Codex ejecuta comandos de shell dentro de su propio sandbox (sin red, escritura solo en la copia), pero puede leer lo que el usuario puede leer. El de Claude no tiene shell: solo lee y edita archivos de la copia |
 | L-144 | – | Los tokens brutos de un CLI son sobre todo relectura de caché (91 % en la ejecución de Codex). El presupuesto los cuenta, como manda la especificación (§13.1), así que no es comparable entre CLI: la misma tarea costó 22.297 con Claude y 175.868 con Codex |
 | L-145 | – | Con un CLI de suscripción `hdp audit system` no certifica: AUD-03 queda «no verificable», porque el consumo de un CLI se conoce después y no se limita antes de cada llamada. Es el uso previsto de HDP, y el control dice la verdad sobre él |
+| L-146 | – | Lo que el agente anfitrión (Claude Code, Codex) infiere por su cuenta no pasa por HDP: no está en el ledger ni lo limita ningún presupuesto. En la sesión integrada real de Claude fueron unos 230.000 tokens brutos, casi todo relectura de su propio prompt y de los conectores de la cuenta. El presupuesto de HDP rige en el modo delegado (`task_delegate`) |
+| L-147 | – | En el modo integrado el agente tiene la terminal de la persona: puede editar cualquier archivo que ella pueda y escribir un comando `hdp` que es de la persona (aprobar un perfil, conceder acceso). Las instrucciones le dicen que no lo haga, y eso es una indicación, no un control. Lo que no puede es obtener un PASSED que el motor no dé (M-63) |
+| L-148 | – | Una tarea abierta desde una sesión no lleva especificación propia: se verifica con el alcance y los checks del repositorio, sin criterios de aceptación de la tarea. Que el agente los declarase sería dejarle definir cómo se le juzga (M-67) |
+| L-149 | – | Los archivos que escribe `hdp integrate` nombran rutas de esta instalación (Node y `apps/cli/main.ts`). Mover HDP o cambiar de Node obliga a repetir `hdp integrate`. Si `.mcp.json` ya estaba en el repositorio, la entrada de HDP aparece como un cambio sin confirmar |
+| L-150 | – | Solo se integran Claude Code y Codex, los dos CLI instalados y probados de verdad. OpenCode está instalado y no tiene integración; Gemini no está instalado |
+| L-151 | – | En el modo delegado desde Claude Code, HDP lanza otro `claude` dentro del servidor que Claude Code inició. Funcionó en la prueba real (28.157 tokens, 18 s), pero una tarea larga depende del tiempo que el agente anfitrión espere a una herramienta: en Codex se fija en una hora; en Claude Code no se configura desde el proyecto |
 
 ## Mejoras y correcciones propuestas
 
@@ -293,3 +304,9 @@ local como camino soportado; se indica cuándo convendría cambiarlo) o **Del re
 | M-60 | 12 | Ampliar la suite de eficiencia (más tareas, otros lenguajes, tareas multi-repositorio) y publicar sus resultados con un modelo real (L-133, L-134, D-37, D-38) |
 | M-61 | 12 | Importar incidentes desde una plataforma y correlacionarlos con versiones desplegadas (D-36, L-138) |
 | M-62 | 12 | Aviso de versiones nuevas del runtime, del Claude CLI y de los modelos configurados, con el experimento que habría que repetir (L-139) |
+| M-63 | – | Hooks del agente anfitrión (PreToolUse en Claude Code y su equivalente en Codex) que nieguen los comandos `hdp` que son de la persona y recuerden verificar antes de terminar (L-147). Requiere comprobar el contrato real de hooks de cada CLI antes de escribirlos |
+| M-64 | – | `hdp init --agent <cli>`: dejar un proyecto listo en un comando (acceso, `agents` y consentimiento en `harness.yaml`, perfil de calidad propuesto para que la persona lo apruebe, e `hdp integrate`) |
+| M-65 | – | `hdp chat` y `hdp run "texto"`: el modo gestionado, donde HDP lleva la conversación, crea la tarea, la ejecuta con `agents.runs` y muestra veredicto y consumo |
+| M-66 | – | Perfiles de uso (`economical`, `balanced`, `thorough`, `critical`) como atajos sobre los tiers y la verificación, en vez de editar `harness.yaml` |
+| M-67 | – | Criterios de aceptación para tareas de sesión que declare la persona y no el agente: por ejemplo un `spec.yaml` aprobado del repositorio que `task_open` pueda nombrar (L-148) |
+| M-68 | – | Integración con OpenCode, y con Gemini cuando esté instalado (L-150) |
