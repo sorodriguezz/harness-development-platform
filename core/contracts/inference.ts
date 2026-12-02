@@ -63,6 +63,11 @@ export interface AdapterCapabilities {
   sandboxCompatibility: CapabilityLevel;
   providerStateManagement: CapabilityLevel;
   tokenCounting: 'exact' | 'estimated';
+  /**
+   * The same request gives the same answer and the same usage. A model does not: comparing
+   * two configurations on one run each then says nothing about which is better.
+   */
+  deterministic: boolean;
   /** Input tokens the adapter adds on its own to every call (measured, not guessed). */
   fixedOverheadTokens: number;
   notes: string[];

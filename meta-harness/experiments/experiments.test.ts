@@ -317,6 +317,126 @@ describe('what an experiment concludes', () => {
   });
 });
 
+describe('an experiment that replays each scenario more than once', () => {
+  const times = (scenario: string, changes: Partial<ArmOutcome>[]) =>
+    changes.map((change) => outcome(scenario, change));
+  const failed: Partial<ArmOutcome> = { status: 'failed' };
+
+  it('summarizes replays, with the interval over the scenarios verified every time', () => {
+    const summary = summarizeArm([...times('a', [{}, {}, {}]), ...times('b', [{}, failed, {}])]);
+    assert.deepEqual([summary.scenarios, summary.replays, summary.verified], [2, 6, 5]);
+    assert.deepEqual(summary.successInterval, wilson(1, 2));
+    assert.equal(summary.successRate, 0.833);
+  });
+
+  it('rejects a candidate verified fewer times in a scenario, though the totals are the same', () => {
+    const baseline = [...times('a', [{}, {}, {}]), ...times('b', [failed, {}, failed])];
+    const candidate = [...times('a', [{}, failed, {}]), ...times('b', [{}, {}, failed])];
+    const comparison = compareArms(baseline, candidate, { seed: 'test' });
+    assert.equal(comparison.baseline.verified, comparison.candidate.verified);
+    assert.deepEqual(comparison.improvements, ['b']);
+    assert.deepEqual(
+      comparison.regressions.map((regression) => [regression.kind, regression.scenario]),
+      [['quality', 'a']],
+    );
+    assert.match(comparison.regressions[0]?.detail ?? '', /verified 3 of 3 times .* and 2 of 3 times/);
+    assert.equal(decide(baseline, candidate).decision, 'rejected');
+  });
+
+  it('pairs the token differences repetition by repetition', () => {
+    const baseline = [
+      ...times('a', [{ tokens: 1000 }, { tokens: 1100 }, { tokens: 900 }]),
+      ...times('b', [{ tokens: 2000 }, { tokens: 2100 }, { tokens: 1900 }]),
+    ];
+    const candidate = [
+      ...times('a', [{ tokens: 700 }, { tokens: 820 }, { tokens: 640 }]),
+      ...times('b', [{ tokens: 1500 }, { tokens: 1650 }, { tokens: 1400 }]),
+    ];
+    const comparison = compareArms(baseline, candidate, { seed: 'test' });
+    assert.equal(comparison.tokenDelta?.pairs, 6);
+    assert.ok((comparison.tokenDelta?.interval[1] ?? 0) < 0);
+    const verdict = decide(baseline, candidate);
+    assert.equal(verdict.decision, 'eligible');
+    assert.match(verdict.reasons[0] ?? '', /the same 6\/6 verified .* on 2 scenario\(s\)/);
+  });
+
+  it('leaves out a scenario with a repetition that could not be done, and the answer open', () => {
+    const baseline = times('a', [{}, {}]);
+    const candidate = times('a', [failed, { status: 'error' }]);
+    assert.deepEqual(compareArms(baseline, candidate, { seed: 'test' }).regressions, []);
+    assert.equal(decide(baseline, candidate).decision, 'inconclusive');
+  });
+});
+
+describe('what was measured once with a model that varies', () => {
+  const noise = 'a-model does not answer the same request the same way twice';
+  const noisy = (baseline: ArmOutcome[], candidate: ArmOutcome[]) =>
+    decideExperiment(compareArms(baseline, candidate, { seed: 'test' }), { minTokenSaving: 0.05, noise });
+
+  it('is not taken as a benefit: more verified or fewer tokens stay inconclusive', () => {
+    const better = noisy(
+      arm(3, () => ({ status: 'failed' })),
+      arm(3),
+    );
+    assert.equal(better.decision, 'inconclusive');
+    assert.equal(better.reasons[0], noise);
+    assert.match(better.reasons[1] ?? '', /what was seen: 3\/3 verified, against 0\/3/);
+    const cheaper = noisy(
+      arm(4),
+      arm(4, (index) => ({ tokens: 800 + index * 10 })),
+    );
+    assert.equal(cheaper.decision, 'inconclusive');
+  });
+
+  it('is still a regression when it went against the candidate', () => {
+    assert.equal(
+      noisy(
+        arm(3),
+        arm(3, () => ({ status: 'failed' })),
+      ).decision,
+      'rejected',
+    );
+  });
+});
+
+describe('a candidate that makes a control stricter', () => {
+  const strict = (baseline: ArmOutcome[], candidate: ArmOutcome[], extra = {}) =>
+    decideExperiment(compareArms(baseline, candidate, { seed: 'test' }), {
+      minTokenSaving: 0.05,
+      tightened: ['tasks.tiers.T2.maxTokens'],
+      ...extra,
+    });
+
+  it('is eligible when nothing was lost, though it saves no token', () => {
+    const verdict = strict(arm(3), arm(3));
+    assert.equal(verdict.decision, 'eligible');
+    assert.match(
+      verdict.reasons[0] ?? '',
+      /the same 3\/3 verified with tasks\.tiers\.T2\.maxTokens made stricter/,
+    );
+    // Without a stricter control the same measurements are no benefit.
+    assert.equal(decide(arm(3), arm(3)).decision, 'rejected');
+  });
+
+  it('is rejected when something was lost or nothing was verified, and open when the model varies', () => {
+    assert.equal(
+      strict(
+        arm(3),
+        arm(3, (index) => (index === 0 ? { status: 'failed' } : {})),
+      ).decision,
+      'rejected',
+    );
+    assert.equal(
+      strict(
+        arm(2, () => ({ status: 'failed' })),
+        arm(2, () => ({ status: 'failed' })),
+      ).decision,
+      'rejected',
+    );
+    assert.equal(strict(arm(3), arm(3), { noise: 'varies' }).decision, 'inconclusive');
+  });
+});
+
 describe('experiments on record', () => {
   const setup = () => new ExperimentStore({ db: openDatabase(':memory:'), clock: new FixedClock() });
   const input = {

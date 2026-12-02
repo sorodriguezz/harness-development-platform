@@ -29,6 +29,7 @@ import {
   type Regression,
 } from '../../core/contracts/index.ts';
 import type { TaskRecord } from '../../core/tasks/index.ts';
+import { noiseOf } from '../../learning/evaluation/index.ts';
 import { scenarioRepositories } from '../../learning/experience/index.ts';
 import {
   type AssemblyRow,
@@ -347,6 +348,7 @@ export class MetaUseCases {
       });
     const { baseline, candidate } = this.#arms(experiment);
     const settings = loadedConfig.config.metaHarness.experiments;
+    const repetitions = settings.repetitions;
     const seed = `${experiment.dataset.seed}:${experiment.id}`;
     const outcomes: ExperimentResult['outcomes'] = [];
     const notRun: string[] = [];
@@ -355,21 +357,31 @@ export class MetaUseCases {
 
     const baselineArm = await this.#parts.openArm(baseline);
     let structural: Regression[] = [];
+    let tightened: string[] = [];
     let provider: string;
     let model: string | undefined;
     try {
       const candidateArm = await this.#parts.openArm(candidate);
       try {
         const inUse = baselineArm.extensions.configuration().config;
+        const proposed = candidateArm.extensions.configuration().config;
         provider = options.provider ?? inUse.agents.default;
         model = inUse.agents.models[provider]?.default;
         // What the candidate takes away from a control is known from the two configurations.
-        structural = relaxations(inUse, candidateArm.extensions.configuration().config).map(
+        structural = relaxations(inUse, proposed).map(
           (relaxation): Regression => ({
             kind: 'security',
             detail: `${relaxation.path}: ${relaxation.reason}`,
           }),
         );
+        // And so is what it makes stricter: the configuration in use is the weaker of the two.
+        tightened = relaxations(proposed, inUse).map((relaxation) => relaxation.path);
+        // A candidate that changes what a task may spend is measured with each arm giving a
+        // task the room its own configuration gives; otherwise both give what the task had.
+        const replayOptions = {
+          ...options,
+          ownBudget: touchedPaths(experiment.patch).some((path) => path.startsWith('tasks.tiers')),
+        };
         let stop = structural.length > 0;
         for (const [index, key] of keys.entries()) {
           if (stop) {
@@ -377,30 +389,33 @@ export class MetaUseCases {
             continue;
           }
           const scenario: ReplayScenario = { key, runs: available.get(key) ?? [] };
-          const before = await baselineArm.meta.replay(scenario, options, signal);
-          const after = await candidateArm.meta.replay(scenario, options, signal);
-          // What must hold before anything is verified and does not hold for the
-          // configuration in use either: the scenario says nothing about the candidate.
-          const unmeasurable = before.unmet[0];
-          for (const [variant, replayed] of [
-            ['baseline', before],
-            ['candidate', after],
-          ] as const)
-            outcomes.push({
-              variant,
-              outcome:
-                unmeasurable && replayed.outcome.status !== 'verified'
-                  ? {
-                      ...replayed.outcome,
-                      status: 'error',
-                      detail: `the scenario can no longer be measured as it was: ${unmeasurable}`,
-                    }
-                  : replayed.outcome,
-            });
+          // The arms take turns, so that what changes over time touches both alike.
+          for (let repetition = 0; repetition < repetitions && !stop; repetition += 1) {
+            const before = await baselineArm.meta.replay(scenario, replayOptions, signal);
+            const after = await candidateArm.meta.replay(scenario, replayOptions, signal);
+            // What must hold before anything is verified and does not hold for the
+            // configuration in use either: the scenario says nothing about the candidate.
+            const unmeasurable = before.unmet[0];
+            for (const [variant, replayed] of [
+              ['baseline', before],
+              ['candidate', after],
+            ] as const)
+              outcomes.push({
+                variant,
+                outcome:
+                  unmeasurable && replayed.outcome.status !== 'verified'
+                    ? {
+                        ...replayed.outcome,
+                        status: 'error',
+                        detail: `the scenario can no longer be measured as it was: ${unmeasurable}`,
+                      }
+                    : replayed.outcome,
+              });
+            if ([before, after].some((replayed) => replayed.outcome.detail === BUDGET_RAN_OUT)) stop = true;
+          }
           const canaryDone = index + 1 === experiment.canaryScenarios;
           if (canaryDone && compareArms(pick('baseline'), pick('candidate'), { seed }).regressions.length > 0)
             stop = true;
-          if ([before, after].some((replayed) => replayed.outcome.detail === BUDGET_RAN_OUT)) stop = true;
         }
       } finally {
         candidateArm.close();
@@ -410,9 +425,17 @@ export class MetaUseCases {
     }
 
     const comparison = compareArms(pick('baseline'), pick('candidate'), { seed, structural });
+    const noise = noiseOf(
+      provider,
+      this.#deterministic(provider),
+      repetitions,
+      'metaHarness.experiments.repetitions',
+    );
     const verdict = decideExperiment(comparison, {
       minTokenSaving: settings.minTokenSaving,
       notRun: notRun.length,
+      tightened,
+      ...(noise ? { noise } : {}),
     });
     const result = experiments.saveResult(workspace.id, {
       experimentId,
@@ -423,6 +446,7 @@ export class MetaUseCases {
       split,
       scenarios: keys,
       notRun,
+      repetitions,
       outcomes,
       comparison,
       decision: verdict.decision,
@@ -444,6 +468,7 @@ export class MetaUseCases {
       decision: result.decision,
       reasons: result.reasons,
       scenarios: keys.length,
+      repetitions,
       notRun: notRun.length,
       baselineVerified: comparison.baseline.verified,
       candidateVerified: comparison.candidate.verified,
@@ -456,6 +481,18 @@ export class MetaUseCases {
       result,
       ...this.#advice(experiment, result),
     };
+  }
+
+  /**
+   * Whether a provider gives the same answer to the same request. One that is not registered
+   * cannot be asked: its replays fail by themselves, and nothing favourable comes of them.
+   */
+  #deterministic(provider: string): boolean {
+    try {
+      return this.#parts.gateway.describeProvider(provider).capabilities.deterministic;
+    } catch {
+      return false;
+    }
   }
 
   /** What a result suggests doing. Never done here. */
@@ -475,6 +512,14 @@ export class MetaUseCases {
       return {
         recommendation: `development scenarios do not decide a promotion: hdp experiment run ${experiment.id}`,
       };
+    if (
+      result.decision === 'inconclusive' &&
+      (result.repetitions ?? 1) < 3 &&
+      !this.#deterministic(result.provider)
+    )
+      return {
+        recommendation: `set metaHarness.experiments.repetitions to 3 or more and run it again: hdp experiment run ${experiment.id}`,
+      };
     if (result.decision !== 'eligible') return {};
     return {
       recommendation: experiment.ablation
@@ -489,7 +534,7 @@ export class MetaUseCases {
    */
   async replay(
     scenario: ReplayScenario,
-    options: { provider?: string } = {},
+    options: { provider?: string; ownBudget?: boolean } = {},
     signal?: AbortSignal,
   ): Promise<{ outcome: ArmOutcome; unmet: string[] }> {
     const { tasks, specifications, ledger, evidence, db, workspace } = this.#parts;
@@ -539,8 +584,9 @@ export class MetaUseCases {
         specification: approved.specification,
         category: original.assessment.category,
         risk: original.contract.risk,
-        // The same room the original task had, in both arms, so that tokens compare.
-        maxTokens: ledger.getState(original.budgetId).maxTokens,
+        // The same room the original task had, in both arms, so that tokens compare — unless
+        // that room is what is being measured: then each arm gives what its tiers give.
+        ...(options.ownBudget ? {} : { maxTokens: ledger.getState(original.budgetId).maxTokens }),
         // The exact commits of the run. Where the repositories are now does not matter.
         baselines: experience.baselines,
         learning: { purpose: 'experiment' },

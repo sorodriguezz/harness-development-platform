@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { HdpError, type SkillEvaluation } from '../../core/contracts/index.ts';
+import { HdpError, type ProviderRequest, type SkillEvaluation } from '../../core/contracts/index.ts';
 import {
   answer,
   BETTER_BODY,
@@ -614,6 +614,84 @@ describe('MVP 11 — the pipeline has its own budget and stops at it', () => {
       await assert.rejects(harness.learning.optimize(SKILL_ID), isError('budget-exhausted'));
       assert.equal(ws.requests.length, asked);
       assert.equal(harness.learning.versions(SKILL_ID).length, 2);
+    } finally {
+      ws.dispose();
+    }
+  });
+});
+
+describe('MVP 11 — a comparison is repeated before it is believed', () => {
+  const prepared = async (optimization: Record<string, unknown> = {}) => {
+    const ws = await makeLearningWorkspace({
+      repositories: { rules: { functions: five('easy') } },
+      optimization,
+    });
+    return ws;
+  };
+  const learn = async (ws: LearningWorkspace) => {
+    ws.harness.learning.allow('rules', 'system');
+    for (const name of Object.keys(five('easy'))) await ws.attempt('rules', name);
+    ws.harness.learning.collect();
+    ws.optimizer.answer = answer(SHORTER_BODY);
+    return (await ws.harness.learning.optimize(SKILL_ID)).candidate.id;
+  };
+  /** The scripted model, declared as what a real one is: it may answer differently each time. */
+  const varying = (ws: LearningWorkspace) => ({
+    id: ws.provider.id,
+    capabilities: () => ({ ...ws.provider.capabilities(), deterministic: false }),
+    countInputTokens: (request: ProviderRequest) => ws.provider.countInputTokens(request),
+    invoke: (request: ProviderRequest, signal: AbortSignal) => ws.provider.invoke(request, signal),
+  });
+
+  it('replays every scenario as many times as configured with each version', async () => {
+    const ws = await prepared({ repetitions: 2 });
+    try {
+      const candidateId = await learn(ws);
+      const evaluation = await ws.harness.learning.evaluate(candidateId);
+      assert.equal(evaluation.repetitions, 2);
+      assert.equal(evaluation.decision, 'eligible', evaluation.reasons.join('; '));
+      for (const variant of ['baseline', 'candidate'] as const) {
+        const outcomes = outcomesOf(evaluation, variant);
+        assert.equal(outcomes.length, 4);
+        assert.equal(new Set(outcomes.map((item) => item.taskId)).size, 4);
+      }
+      const { baseline, candidate } = evaluation.holdout;
+      assert.deepEqual([baseline.scenarios, baseline.replays, baseline.verified], [2, 4, 4]);
+      assert.deepEqual([candidate.scenarios, candidate.replays, candidate.verified], [2, 4, 4]);
+      // The interval speaks of two scenarios, not of four observations.
+      assert.deepEqual(candidate.successInterval, [0.342, 1]);
+      assert.match(evaluation.reasons.join(' '), /holdout: the same 4\/4 verified .* on 2 scenario\(s\)/);
+    } finally {
+      ws.dispose();
+    }
+  });
+
+  it('with a model that varies, one replay of each scenario leaves a benefit open', async () => {
+    const ws = await prepared();
+    try {
+      await ws.open({ providers: [varying(ws)] });
+      const candidateId = await learn(ws);
+      const once = await ws.harness.learning.evaluate(candidateId);
+      assert.equal(once.decision, 'inconclusive');
+      assert.match(once.reasons[0] ?? '', /at least 3 .*skills\.optimization\.repetitions/);
+      assert.match(
+        once.reasons[1] ?? '',
+        /what was seen: holdout: the same 2\/2 verified for \d+% fewer tokens/,
+      );
+      // Nothing waits for a person on a comparison that may be chance.
+      assert.equal(ws.harness.learning.show(candidateId).status, 'candidate');
+      assert.throws(
+        () => ws.harness.learning.promote(candidateId),
+        isError('governance-rejected', /is candidate/),
+      );
+
+      ws.configure({ repetitions: 3 });
+      await ws.open({ providers: [varying(ws)] });
+      const thrice = await ws.harness.learning.evaluate(candidateId);
+      assert.equal(thrice.repetitions, 3);
+      assert.equal(thrice.holdout.candidate.replays, 6);
+      assert.equal(thrice.decision, 'eligible', thrice.reasons.join('; '));
+      assert.equal(ws.harness.learning.show(candidateId).status, 'validated');
     } finally {
       ws.dispose();
     }

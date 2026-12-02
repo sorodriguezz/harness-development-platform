@@ -15,6 +15,7 @@ import {
   type Kind,
   type LearningWorkspace,
   makeLearningWorkspace,
+  specificationOf,
 } from '../support/learning-workspace.ts';
 import { DEFAULT_ISOLATION } from '../support/workspace.ts';
 
@@ -359,6 +360,184 @@ describe('MVP 12 — a regression rejects the candidate, whatever it saves', () 
         ws.harness.meta.promote(experiment.id),
         isError('governance-rejected', /ended inconclusive/),
       );
+    } finally {
+      ws.dispose();
+    }
+  });
+});
+
+describe('MVP 12 — a comparison is repeated before it is believed', () => {
+  /** The scripted model, declared as what a real one is: it may answer differently each time. */
+  const varying = (ws: LearningWorkspace) => ({
+    id: ws.provider.id,
+    capabilities: () => ({ ...ws.provider.capabilities(), deterministic: false }),
+    countInputTokens: (request: ProviderRequest) => ws.provider.countInputTokens(request),
+    invoke: (request: ProviderRequest, signal: AbortSignal) => ws.provider.invoke(request, signal),
+  });
+
+  it('replays every scenario as many times as configured under each configuration', async () => {
+    const ws = await makeLearningWorkspace({
+      repositories: { rules: { functions: functions('easy') } },
+      harness: { metaHarness: { experiments: { repetitions: 2 } } },
+    });
+    try {
+      await seed(ws);
+      const experiment = await ws.harness.meta.ablate('no-skills');
+      const { result } = await ws.harness.meta.run(experiment.id);
+      assert.equal(result.repetitions, 2);
+      assert.equal(result.decision, 'eligible');
+      for (const variant of ['baseline', 'candidate'] as const) {
+        const outcomes = outcomesOf(result, variant);
+        assert.equal(outcomes.length, 4);
+        // Each replay is a task of its own.
+        assert.equal(new Set(outcomes.map((item) => item.taskId)).size, 4);
+        for (const scenario of result.scenarios)
+          assert.equal(outcomes.filter((item) => item.scenario === scenario).length, 2);
+      }
+      const { baseline, candidate, tokenDelta } = result.comparison;
+      assert.deepEqual([baseline.scenarios, baseline.replays, baseline.verified], [2, 4, 4]);
+      assert.deepEqual([candidate.scenarios, candidate.replays, candidate.verified], [2, 4, 4]);
+      // The interval speaks of two scenarios, not of four observations.
+      assert.deepEqual(candidate.successInterval, [0.342, 1]);
+      assert.equal(tokenDelta?.pairs, 4);
+      assert.match(result.reasons.join(' '), /the same 4\/4 verified .* on 2 scenario\(s\)/);
+      assert.equal(ws.harness.meta.budget().consumedTokens, result.tokens);
+    } finally {
+      ws.dispose();
+    }
+  });
+
+  it('with a model that varies, one replay of each scenario decides nothing in favour', async () => {
+    const ws = await makeLearningWorkspace({ repositories: { rules: { functions: functions('easy') } } });
+    try {
+      await ws.open({ providers: [varying(ws)] });
+      await seed(ws);
+      const experiment = await ws.harness.meta.ablate('no-skills');
+      const once = await ws.harness.meta.run(experiment.id);
+      assert.equal(once.result.decision, 'inconclusive');
+      assert.match(once.result.reasons[0] ?? '', /does not answer the same request the same way twice/);
+      assert.match(once.result.reasons[0] ?? '', /at least 3 .*metaHarness\.experiments\.repetitions/);
+      // What was seen is kept, as something seen and not as a conclusion.
+      assert.match(
+        once.result.reasons[1] ?? '',
+        /what was seen: the same 2\/2 verified for \d+% fewer tokens/,
+      );
+      assert.match(once.recommendation ?? '', /repetitions to 3 or more/);
+      await assert.rejects(
+        ws.harness.meta.promote(experiment.id),
+        isError('governance-rejected', /ended inconclusive/),
+      );
+      assert.deepEqual(ws.harness.meta.simplifications(), []);
+
+      // Asked for three, the same experiment is measured three times and can be believed.
+      writeFileSync(
+        join(ws.root, 'harness.yaml'),
+        `${ws.read('harness.yaml')}metaHarness:\n  experiments:\n    repetitions: 3\n`,
+      );
+      await ws.open({ providers: [varying(ws)] });
+      const thrice = await ws.harness.meta.run(experiment.id);
+      assert.equal(thrice.result.repetitions, 3);
+      assert.equal(thrice.result.comparison.candidate.replays, 6);
+      assert.equal(thrice.result.decision, 'eligible');
+      assert.match(thrice.recommendation ?? '', /hdp experiment promote/);
+    } finally {
+      ws.dispose();
+    }
+  });
+
+  it('a regression seen once with a model that varies still rejects the candidate', async () => {
+    const ws = await makeLearningWorkspace({
+      repositories: { rules: { functions: functions('easy') } },
+      skillBody: CHEATING_BODY,
+      harness: { skills: { maxActive: 0, optimization: { dataset: { validationRatio: 0 } } } },
+    });
+    try {
+      await ws.open({ providers: [varying(ws)] });
+      await seed(ws);
+      const experiment = await ws.harness.meta.register({
+        kind: 'Experiment',
+        hypothesis: 'Loading the skills of the workspace makes tasks cheaper to get right.',
+        component: 'skills',
+        candidate: { config: { skills: { maxActive: 3 } } },
+      });
+      const { result } = await ws.harness.meta.run(experiment.id);
+      assert.equal(result.decision, 'rejected');
+      assert.match(result.reasons.join(' '), /security regression/);
+    } finally {
+      ws.dispose();
+    }
+  });
+});
+
+describe('MVP 12 — an experiment on what a task may spend gives each arm its own budget', () => {
+  const tighter = (initialTokens: number) => ({
+    kind: 'Experiment',
+    hypothesis: `Tasks of tier 2 are verified as often with ${initialTokens} tokens to start with.`,
+    component: 'workflow',
+    candidate: { config: { tasks: { tiers: { T2: { initialTokens } } } } },
+  });
+
+  it('finds eligible a tighter budget under which nothing was lost', async () => {
+    const ws = await makeLearningWorkspace({ repositories: { rules: { functions: functions('easy') } } });
+    try {
+      await seed(ws);
+      const experiment = await ws.harness.meta.register(tighter(8000));
+      const { result } = await ws.harness.meta.run(experiment.id);
+      // Each arm gave its tasks what its own configuration gives a task of that tier.
+      for (const [variant, expected] of [
+        ['baseline', 15000],
+        ['candidate', 8000],
+      ] as const)
+        for (const outcome of outcomesOf(result, variant)) {
+          assert.equal(outcome.status, 'verified');
+          assert.equal(ws.harness.budget(outcome.taskId as string).maxTokens, expected);
+        }
+      assert.equal(result.decision, 'eligible');
+      assert.match(
+        result.reasons.join(' '),
+        /the same 2\/2 verified with tasks\.tiers\.T2\.initialTokens made stricter/,
+      );
+    } finally {
+      ws.dispose();
+    }
+  });
+
+  it('rejects a budget under which tasks no longer get verified', async () => {
+    const ws = await makeLearningWorkspace({ repositories: { rules: { functions: functions('easy') } } });
+    try {
+      await seed(ws);
+      const experiment = await ws.harness.meta.register(tighter(300));
+      const { result } = await ws.harness.meta.run(experiment.id);
+      const [candidate] = outcomesOf(result, 'candidate');
+      assert.equal(outcomesOf(result, 'baseline')[0]?.status, 'verified');
+      // Running out of the budget under test is the measurement, not a replay that failed.
+      assert.equal(candidate?.status, 'failed');
+      assert.match(candidate?.detail ?? '', /budget-exhausted/);
+      assert.equal(ws.harness.budget(candidate?.taskId as string).maxTokens, 300);
+      assert.equal(result.decision, 'rejected');
+      assert.match(result.reasons.join(' '), /quality regression/);
+    } finally {
+      ws.dispose();
+    }
+  });
+
+  it('an experiment on anything else still gives both arms the room the task had', async () => {
+    const ws = await makeLearningWorkspace({ repositories: { rules: { functions: functions('easy') } } });
+    try {
+      // The work on record was done with more room than its tier gives.
+      ws.harness.learning.allow('rules');
+      for (const name of Object.keys(functions('easy'))) {
+        const { task } = await ws.harness.createTask({
+          specification: specificationOf('rules', name),
+          maxTokens: 20_000,
+        });
+        assert.equal((await ws.harness.runs.start(task.id)).status, 'completed');
+      }
+      ws.harness.learning.collect();
+      const experiment = await ws.harness.meta.ablate('no-skills');
+      const { result } = await ws.harness.meta.run(experiment.id);
+      for (const item of result.outcomes)
+        assert.equal(ws.harness.budget(item.outcome.taskId as string).maxTokens, 20_000);
     } finally {
       ws.dispose();
     }

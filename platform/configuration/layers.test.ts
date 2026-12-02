@@ -144,6 +144,27 @@ describe('configuration layers', () => {
     assert.equal(resolved.rejected.length, 1);
   });
 
+  it('how often a comparison is repeated can be asked for more, and not for less', () => {
+    const resolved = resolveConfiguration([
+      layer('organization', {
+        metaHarness: { experiments: { repetitions: 3 } },
+        skills: { optimization: { repetitions: 3 } },
+      }),
+      layer('system', { metaHarness: { experiments: { repetitions: 5 } } }),
+      layer('user', {
+        metaHarness: { experiments: { repetitions: 1 } },
+        skills: { optimization: { repetitions: 1 } },
+      }),
+    ]);
+    assert.equal(resolved.loaded.config.metaHarness.experiments.repetitions, 5);
+    assert.equal(resolved.loaded.config.skills.optimization.repetitions, 3);
+    assert.deepEqual(resolved.rejected.map((rejection) => rejection.path).sort(), [
+      'metaHarness.experiments.repetitions',
+      'skills.optimization.repetitions',
+    ]);
+    assert.equal(resolveConfiguration([]).loaded.config.metaHarness.experiments.repetitions, 1);
+  });
+
   it('obligations accumulate: no layer can drop what another one added', () => {
     const resolved = resolveConfiguration([
       layer('organization', {

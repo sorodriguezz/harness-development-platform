@@ -1,6 +1,6 @@
 export { ABLATIONS, type Ablation } from './ablations.ts';
 export { type ExperimentDataset, splitScenarios } from './dataset.ts';
-export { compareArms, decideExperiment, summarizeArm } from './decision.ts';
+export { compareArms, decideExperiment, type ExperimentDecisionOptions, summarizeArm } from './decision.ts';
 export {
   COMPONENTS,
   type Component,

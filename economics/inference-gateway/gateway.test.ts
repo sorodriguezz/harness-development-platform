@@ -53,6 +53,7 @@ class OpaqueAgent implements ModelProvider {
       sandboxCompatibility: 'none',
       providerStateManagement: 'none',
       tokenCounting: 'estimated',
+      deterministic: false,
       fixedOverheadTokens: 100,
       notes: [],
     };

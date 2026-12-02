@@ -51,8 +51,9 @@ const memoryView = (record: MemoryRecord) =>
 const splitRow = (name: string, split: SplitComparison) => [
   name,
   split.baseline.scenarios,
-  `${split.baseline.verified}/${split.baseline.scenarios}`,
-  `${split.candidate.verified}/${split.candidate.scenarios}`,
+  // Evaluations written before scenarios were repeated count one replay per scenario.
+  `${split.baseline.verified}/${split.baseline.replays ?? split.baseline.scenarios}`,
+  `${split.candidate.verified}/${split.candidate.replays ?? split.candidate.scenarios}`,
   split.candidate.scenarios ? split.candidate.successInterval.join('–') : null,
   split.baseline.tokens,
   split.candidate.tokens,
@@ -378,7 +379,7 @@ export const learningCommands: Record<string, Command> = {
             item.id,
             item.candidateId,
             item.decision,
-            `${item.holdout.baseline.verified}/${item.holdout.baseline.scenarios} → ${item.holdout.candidate.verified}/${item.holdout.candidate.scenarios}`,
+            `${item.holdout.baseline.verified}/${item.holdout.baseline.replays ?? item.holdout.baseline.scenarios} → ${item.holdout.candidate.verified}/${item.holdout.candidate.replays ?? item.holdout.candidate.scenarios}`,
             item.tokens,
           ]),
         ),

@@ -299,6 +299,11 @@ const harnessConfigSchema = z.looseObject({
             .prefault({}),
           /** Fraction of tokens a candidate must save to count as better at equal correctness. */
           minTokenSaving: z.number().min(0).max(1).default(0.1),
+          /**
+           * Times each scenario is replayed with each version. With a model, fewer than 3
+           * leaves a favourable comparison inconclusive; each one multiplies what it costs.
+           */
+          repetitions: z.number().int().min(1).max(20).default(1),
         })
         .prefault({}),
     })
@@ -322,6 +327,11 @@ const harnessConfigSchema = z.looseObject({
           canaryScenarios: z.number().int().min(1).default(1),
           /** Fraction of tokens a candidate must save to count as better at equal correctness. */
           minTokenSaving: z.number().min(0).max(1).default(0.05),
+          /**
+           * Times each scenario is replayed under each configuration. With a model, fewer
+           * than 3 leaves a favourable comparison inconclusive; each one multiplies the cost.
+           */
+          repetitions: z.number().int().min(1).max(20).default(1),
         })
         .prefault({}),
       /** These cannot be turned off: a candidate is never promoted without both. */

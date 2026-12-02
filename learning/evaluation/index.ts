@@ -1,1 +1,9 @@
-export { compare, type DecisionOptions, decide, summarize, wilson } from './evaluate.ts';
+export {
+  compare,
+  type DecisionOptions,
+  decide,
+  MIN_REPETITIONS_FOR_A_MODEL,
+  noiseOf,
+  summarize,
+  wilson,
+} from './evaluate.ts';

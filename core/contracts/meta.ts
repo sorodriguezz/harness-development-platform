@@ -30,11 +30,19 @@ export interface ArmOutcome {
 }
 
 export interface ArmSummary {
+  /** Distinct scenarios. */
   scenarios: number;
+  /** Times a scenario was replayed: scenarios × repetitions. */
+  replays: number;
+  /** Replays that ended verified. */
   verified: number;
   errors: number;
+  /** Verified replays over replays. */
   successRate: number;
-  /** 95% Wilson interval of the success rate. */
+  /**
+   * 95% Wilson interval over scenarios, counting one as solved only when every repetition
+   * of it was verified: repetitions of one scenario are not independent observations.
+   */
   successInterval: [number, number];
   tokens: number;
   modelCalls: number;
@@ -76,6 +84,8 @@ export interface ExperimentResult {
   scenarios: string[];
   /** Scenarios that were not replayed because the canary already showed a regression. */
   notRun: string[];
+  /** Times each scenario was replayed under each configuration. */
+  repetitions?: number;
   outcomes: { variant: 'baseline' | 'candidate'; outcome: ArmOutcome }[];
   comparison: ArmComparison;
   decision: EvaluationDecision;

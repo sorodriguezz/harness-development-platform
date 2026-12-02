@@ -54,6 +54,9 @@ const CONTROLS: [path: string, control: Control][] = [
   ['quality.profiles.*.mutation.minimumScore', { kind: 'min' }],
   ['quality.profiles.*.requiredCapabilities', { kind: 'union' }],
   ['governance.protectedPaths', { kind: 'union' }],
+  // How often a comparison is repeated before it is believed: a layer may ask for more.
+  ['metaHarness.experiments.repetitions', { kind: 'min' }],
+  ['skills.optimization.repetitions', { kind: 'min' }],
 ];
 
 /** Layers that may relax a control, and which one prevails. Everything else may only tighten. */

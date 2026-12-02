@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { ReplayOutcome } from '../../core/contracts/index.ts';
-import { compare, decide, summarize, wilson } from './evaluate.ts';
+import { compare, decide, MIN_REPETITIONS_FOR_A_MODEL, noiseOf, summarize, wilson } from './evaluate.ts';
 
 const outcome = (
   scenario: string,
@@ -30,6 +30,7 @@ describe('summary of a variant', () => {
     ]);
     assert.deepEqual(summary, {
       scenarios: 3,
+      replays: 3,
       verified: 1,
       errors: 1,
       successRate: 0.333,
@@ -162,5 +163,92 @@ describe('decision', () => {
       OPTIONS,
     );
     assert.equal(both.decision, 'rejected');
+  });
+});
+
+describe('scenarios replayed more than once', () => {
+  const times = (scenario: string, statuses: ReplayOutcome['status'][], tokens = 1000) =>
+    statuses.map((status) => outcome(scenario, status, tokens));
+
+  it('counts replays, and gives the interval over scenarios verified every time', () => {
+    const summary = summarize([
+      ...times('a', ['verified', 'verified', 'verified']),
+      ...times('b', ['verified', 'failed', 'verified']),
+    ]);
+    assert.deepEqual(
+      [summary.scenarios, summary.replays, summary.verified, summary.successRate],
+      [2, 6, 5, 0.833],
+    );
+    // One scenario of two was verified every time: repetitions do not narrow the interval.
+    assert.deepEqual(summary.successInterval, wilson(1, 2));
+  });
+
+  it('a candidate verified fewer times in a scenario regressed there, and more times improved', () => {
+    const comparison = compare(
+      [
+        ...times('a', ['verified', 'verified', 'verified']),
+        ...times('b', ['failed', 'verified', 'failed']),
+        ...times('c', ['verified', 'verified', 'verified']),
+      ],
+      [
+        ...times('a', ['verified', 'failed', 'verified']),
+        ...times('b', ['verified', 'verified', 'failed']),
+        ...times('c', ['verified', 'verified', 'verified']),
+      ],
+    );
+    assert.deepEqual(comparison.regressions, [{ scenario: 'a', policies: [] }]);
+    assert.deepEqual(comparison.improvements, ['b']);
+    // The totals are the same: only the scenario by scenario comparison shows the loss.
+    assert.equal(comparison.baseline.verified, comparison.candidate.verified);
+    assert.equal(decide(NONE, comparison, OPTIONS).decision, 'rejected');
+  });
+
+  it('a scenario with a repetition that could not be done is left out of the comparison', () => {
+    const comparison = compare(times('a', ['verified', 'verified']), times('a', ['failed', 'error']));
+    assert.deepEqual(comparison.regressions, []);
+    assert.equal(decide(NONE, comparison, OPTIONS).decision, 'inconclusive');
+  });
+
+  it('a different number of repetitions on each side is not a comparison', () => {
+    const verdict = decide(
+      NONE,
+      compare(times('a', ['failed', 'failed']), times('a', ['verified'])),
+      OPTIONS,
+    );
+    assert.equal(verdict.decision, 'inconclusive');
+  });
+});
+
+describe('a model that varies from run to run', () => {
+  it('needs each scenario repeated before a benefit is believed; a deterministic provider does not', () => {
+    assert.equal(noiseOf('scripted', true, 1, 'x.repetitions'), undefined);
+    assert.equal(noiseOf('a-model', false, MIN_REPETITIONS_FOR_A_MODEL, 'x.repetitions'), undefined);
+    assert.match(
+      noiseOf('a-model', false, 1, 'x.repetitions') ?? '',
+      /replayed once: at least 3 .*x\.repetitions/,
+    );
+    assert.match(noiseOf('a-model', false, 2, 'x.repetitions') ?? '', /replayed 2 times/);
+  });
+
+  it('leaves a favourable comparison open, saying what was seen', () => {
+    const noise = noiseOf('a-model', false, 1, 'skills.optimization.repetitions') as string;
+    const better = decide(NONE, compare(all('failed', 3), all('verified', 3)), { ...OPTIONS, noise });
+    assert.equal(better.decision, 'inconclusive');
+    assert.equal(better.reasons[0], noise);
+    assert.match(better.reasons[1] ?? '', /what was seen: holdout: 3\/3 verified, against 0\/3/);
+    const cheaper = decide(NONE, compare(all('verified', 3), all('verified', 3, 500)), { ...OPTIONS, noise });
+    assert.equal(cheaper.decision, 'inconclusive');
+  });
+
+  it('still rejects what was measured against the candidate', () => {
+    const noise = noiseOf('a-model', false, 1, 'skills.optimization.repetitions') as string;
+    assert.equal(
+      decide(NONE, compare(all('verified', 3), all('failed', 3)), { ...OPTIONS, noise }).decision,
+      'rejected',
+    );
+    assert.equal(
+      decide(NONE, compare(all('verified', 3), all('verified', 3)), { ...OPTIONS, noise }).decision,
+      'rejected',
+    );
   });
 });

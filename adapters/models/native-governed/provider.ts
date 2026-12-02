@@ -64,6 +64,7 @@ export class NativeGovernedProvider implements ModelProvider {
       sandboxCompatibility: 'full',
       providerStateManagement: 'full',
       tokenCounting: 'exact',
+      deterministic: true,
       fixedOverheadTokens: 0,
       notes: ['Deterministic local provider; no model is involved.'],
     };

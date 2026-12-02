@@ -184,11 +184,18 @@ export interface ReplayOutcome {
 }
 
 export interface VariantSummary {
+  /** Distinct scenarios. */
   scenarios: number;
+  /** Times a scenario was replayed: scenarios × repetitions. */
+  replays: number;
+  /** Replays that ended verified. */
   verified: number;
   errors: number;
   successRate: number;
-  /** 95% Wilson interval of the success rate: with few scenarios it is wide, and says so. */
+  /**
+   * 95% Wilson interval over scenarios, one counting as solved only when every repetition
+   * of it was verified: with few scenarios it is wide, and says so.
+   */
   successInterval: [number, number];
   tokens: number;
   modelCalls: number;
@@ -218,6 +225,8 @@ export interface SkillEvaluation {
   model?: string;
   /** Scenarios of each split, by key. Training scenarios are listed to show they were not replayed. */
   dataset: DatasetSplit;
+  /** Times each scenario was replayed with each version. */
+  repetitions?: number;
   validation: SplitComparison;
   holdout: SplitComparison;
   outcomes: { split: 'validation' | 'holdout'; variant: 'baseline' | 'candidate'; outcome: ReplayOutcome }[];

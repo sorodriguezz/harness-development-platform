@@ -96,6 +96,7 @@ export class ClaudeCodeAdapter implements ModelProvider {
       sandboxCompatibility: 'none',
       providerStateManagement: 'full',
       tokenCounting: 'estimated',
+      deterministic: false,
       fixedOverheadTokens: 700,
       notes: [
         'usageReporting: the result reports aggregate input, cache, output and thinking tokens for the invocation.',

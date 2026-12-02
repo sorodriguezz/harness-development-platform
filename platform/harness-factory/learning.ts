@@ -31,7 +31,7 @@ import {
 import { immediate, nextSequenceId } from '../../core/state/index.ts';
 import type { TaskRecord } from '../../core/tasks/index.ts';
 import { buildDataset, type Dataset, type Scenario } from '../../learning/dataset/index.ts';
-import { compare, decide } from '../../learning/evaluation/index.ts';
+import { compare, decide, noiseOf } from '../../learning/evaluation/index.ts';
 import {
   buildExperience,
   FINISHED,
@@ -867,6 +867,7 @@ export class LearningUseCases {
           provider,
           ...(model ? { model } : {}),
           dataset,
+          repetitions: config.skills.optimization.repetitions,
           validation: compare(pick('validation', 'baseline'), pick('validation', 'candidate')),
           holdout: compare(pick('holdout', 'baseline'), pick('holdout', 'candidate')),
           outcomes,
@@ -928,32 +929,36 @@ export class LearningUseCases {
         suggestedAction: `hdp skill optimize ${candidate.skillId}`,
       });
 
+    const repetitions = config.skills.optimization.repetitions;
     for (const splitName of ['validation', 'holdout'] as const) {
       for (const key of dataset[splitName]) {
         const scenario: Scenario = { key, runs: byScenario.get(key) ?? [] };
-        // What must hold before anything is verified (the approved profile, the policies)
-        // and does not hold for the installed version either: the scenario says nothing.
-        let unmeasurable: string | undefined;
-        for (const [variant, version] of [
-          ['baseline', baseline],
-          ['candidate', candidate],
-        ] as const) {
-          const replay = await this.#replay(scenario, version, provider, signal);
-          if (variant === 'baseline') unmeasurable = replay.unmet[0];
-          const outcome: ReplayOutcome =
-            unmeasurable && replay.outcome.status !== 'verified'
-              ? {
-                  ...replay.outcome,
-                  status: 'error',
-                  detail: `the scenario can no longer be measured as it was: ${unmeasurable}`,
-                }
-              : replay.outcome;
-          outcomes.push({ split: splitName, variant, outcome });
-          for (const technology of candidateSkill.technologies) {
-            const versions = replay.technologies.get(technology.id) ?? [];
-            const seen = tested.get(technology.id) ?? new Set<string>();
-            for (const version of versions) seen.add(version);
-            tested.set(technology.id, seen);
+        // The versions take turns, so that what changes over time touches both alike.
+        for (let repetition = 0; repetition < repetitions; repetition += 1) {
+          // What must hold before anything is verified (the approved profile, the policies)
+          // and does not hold for the installed version either: the scenario says nothing.
+          let unmeasurable: string | undefined;
+          for (const [variant, version] of [
+            ['baseline', baseline],
+            ['candidate', candidate],
+          ] as const) {
+            const replay = await this.#replay(scenario, version, provider, signal);
+            if (variant === 'baseline') unmeasurable = replay.unmet[0];
+            const outcome: ReplayOutcome =
+              unmeasurable && replay.outcome.status !== 'verified'
+                ? {
+                    ...replay.outcome,
+                    status: 'error',
+                    detail: `the scenario can no longer be measured as it was: ${unmeasurable}`,
+                  }
+                : replay.outcome;
+            outcomes.push({ split: splitName, variant, outcome });
+            for (const technology of candidateSkill.technologies) {
+              const versions = replay.technologies.get(technology.id) ?? [];
+              const seen = tested.get(technology.id) ?? new Set<string>();
+              for (const version of versions) seen.add(version);
+              tested.set(technology.id, seen);
+            }
           }
         }
       }
@@ -962,10 +967,17 @@ export class LearningUseCases {
       outcomes
         .filter((item) => item.split === splitName && item.variant === variant)
         .map((item) => item.outcome);
+    let deterministic = false;
+    try {
+      deterministic = this.#parts.gateway.describeProvider(provider).capabilities.deterministic;
+    } catch {
+      // A provider that is not registered: its replays failed by themselves.
+    }
+    const noise = noiseOf(provider, deterministic, repetitions, 'skills.optimization.repetitions');
     const verdict = decide(
       compare(pick('validation', 'baseline'), pick('validation', 'candidate')),
       compare(pick('holdout', 'baseline'), pick('holdout', 'candidate')),
-      { minTokenSaving: config.skills.optimization.minTokenSaving },
+      { minTokenSaving: config.skills.optimization.minTokenSaving, ...(noise ? { noise } : {}) },
     );
     return finish(verdict.decision, verdict.reasons);
   }

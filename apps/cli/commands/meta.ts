@@ -40,7 +40,8 @@ const interval = (summary: ArmSummary) =>
 
 const armRow = (name: string, summary: ArmSummary) => [
   name,
-  `${summary.verified}/${summary.scenarios}`,
+  // Results written before scenarios were repeated count one replay per scenario.
+  `${summary.verified}/${summary.replays ?? summary.scenarios}`,
   interval(summary),
   summary.errors,
   summary.tokens,
@@ -86,14 +87,14 @@ const resultView = (result: ExperimentResult, recommendation?: string) =>
       ['why', result.reasons],
       [
         'measured on',
-        `${result.scenarios.length - result.notRun.length} of ${result.scenarios.length} ${result.split} scenario(s)`,
+        `${result.scenarios.length - result.notRun.length} of ${result.scenarios.length} ${result.split} scenario(s)${(result.repetitions ?? 1) > 1 ? `, ${result.repetitions} times each` : ''}`,
       ],
       ['model', result.model ? `${result.provider}/${result.model}` : result.provider],
       ['tokens spent', result.tokens],
       [
         'token difference',
         result.comparison.tokenDelta
-          ? `${result.comparison.tokenDelta.mean} per scenario (95% interval ${result.comparison.tokenDelta.interval.join(' to ')}, ${result.comparison.tokenDelta.pairs} pairs)`
+          ? `${result.comparison.tokenDelta.mean} per replay (95% interval ${result.comparison.tokenDelta.interval.join(' to ')}, ${result.comparison.tokenDelta.pairs} pairs)`
           : null,
       ],
     ]),
