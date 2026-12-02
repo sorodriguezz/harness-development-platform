@@ -168,7 +168,11 @@ async function doctor(context: Context) {
   const sqlite = new DatabaseSync(':memory:');
   const sqliteVersion = (sqlite.prepare('SELECT sqlite_version() AS v').get() as { v: string }).v;
   sqlite.close();
-  const [git, claude] = await Promise.all([version('git', ['--version']), version('claude', ['--version'])]);
+  const [git, claude, codex] = await Promise.all([
+    version('git', ['--version']),
+    version('claude', ['--version']),
+    version('codex', ['--version']),
+  ]);
   const workspace = harness.inspectWorkspace();
   const nodeMajor = Number(process.versions.node.split('.')[0]);
   const sandbox = await harness.sandboxStatus();
@@ -197,7 +201,12 @@ async function doctor(context: Context) {
       {
         name: 'claude cli',
         ok: claude !== undefined,
-        detail: claude ?? 'not found (only needed for the claude-code provider)',
+        detail: claude ?? 'not found (only needed for the claude-code providers)',
+      },
+      {
+        name: 'codex cli',
+        ok: codex !== undefined,
+        detail: codex ?? 'not found (only needed for the codex providers)',
       },
     ],
     workspace: { id: workspace.id, mode: workspace.mode, root: workspace.root, stateDir: workspace.stateDir },

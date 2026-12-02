@@ -5,10 +5,10 @@ import { randomUUID } from 'node:crypto';
 import { homedir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ClaudeCodeAdapter } from '../../adapters/agents/claude-code/index.ts';
+import { CodexAdapter } from '../../adapters/agents/codex/index.ts';
 import { LocalChangeHost } from '../../adapters/change-hosts/index.ts';
 import { GitRepositoryProvider } from '../../adapters/git/index.ts';
 import { EndOfLifeDateSource, FileLifecycleSource } from '../../adapters/lifecycle/index.ts';
-import { AnthropicApiProvider } from '../../adapters/models/anthropic-api/index.ts';
 import {
   type NativeGovernedOptions,
   NativeGovernedProvider,
@@ -447,17 +447,12 @@ type ModelSettings = { default?: string | undefined; effort?: 'low' | 'medium' |
 
 function defaultProviders(env: NodeJS.ProcessEnv, models: Record<string, ModelSettings>): ModelProvider[] {
   const claude = models['claude-code'];
-  const api = models['anthropic-api'];
   const agent = models['claude-code-agent'] ?? claude;
+  const codex = models.codex;
+  const codexAgent = models['codex-agent'] ?? codex;
+  // Real inference goes through the CLIs the user is logged in to with a subscription.
   return [
     new NativeGovernedProvider(nativeGovernedOptions(env)),
-    // Listed always, callable only with a key: nothing is sent to it unless a task names it.
-    new AnthropicApiProvider({
-      apiKey: env.ANTHROPIC_API_KEY,
-      baseUrl: env.ANTHROPIC_BASE_URL,
-      defaultModel: api?.default,
-      effort: api?.effort,
-    }),
     new ClaudeCodeAdapter({
       env,
       ...(claude?.default ? { defaultModel: claude.default } : {}),
@@ -469,6 +464,17 @@ function defaultProviders(env: NodeJS.ProcessEnv, models: Record<string, ModelSe
       agentic: true,
       ...(agent?.default ? { defaultModel: agent.default } : {}),
       effort: agent?.effort ?? 'medium',
+    }),
+    new CodexAdapter({
+      env,
+      ...(codex?.default ? { defaultModel: codex.default } : {}),
+      ...(codex?.effort ? { effort: codex.effort } : {}),
+    }),
+    new CodexAdapter({
+      env,
+      agentic: true,
+      ...(codexAgent?.default ? { defaultModel: codexAgent.default } : {}),
+      effort: codexAgent?.effort ?? 'medium',
     }),
   ];
 }

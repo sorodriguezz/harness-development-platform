@@ -3,6 +3,7 @@ export {
   type LoadedHarnessConfig,
   loadHarnessConfig,
   parseHarnessConfig,
+  runProvider,
   type TierLimits,
   tierLimits,
 } from './harness-config.ts';

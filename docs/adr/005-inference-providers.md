@@ -72,6 +72,7 @@ pruebas de contrato del parser.
 
 ## Ampliación (2026-12-02)
 
-Existe un proveedor `strict` real, `anthropic-api`, y el agente del CLI se lee turno a turno
-y se detiene donde termina el presupuesto. Ver ADR-018.
+Los CLI con suscripción son el camino de la inferencia real: además del Claude CLI hay un
+adaptador del Codex CLI, el agente se detiene donde termina el presupuesto y el presupuesto
+de una tarea permite lo que cada llamada del CLI relee. Ver ADR-018.
 

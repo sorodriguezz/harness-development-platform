@@ -6,7 +6,8 @@ Registro acumulado durante la implementación. Cada entrada indica el MVP donde 
 El 2026-12-02 el responsable del proyecto delegó las decisiones pendientes y las mejoras
 propuestas. Las tablas dicen qué se decidió, por qué y en qué estado quedó cada una. Las
 decisiones estructurales están además en `docs/adr/` (018 a 020, y las ampliaciones de 015 y
-016).
+016). El mismo día precisó que HDP se usa con los CLI de suscripción y no con API por clave
+(D-02, D-44).
 
 ## Lo que solo puede hacer el responsable
 
@@ -15,12 +16,12 @@ software, gastar la suscripción de Claude o publicar, y por eso no se hicieron.
 
 | Acción | Para qué | Decisiones |
 |---|---|---|
-| Poner una `ANTHROPIC_API_KEY` y ejecutar una tarea con `--provider anthropic-api` | El proveedor `strict` real existe y está probado contra un servidor de pruebas que imita la API, pero nunca contra el servicio | D-02 |
+| Instalar el CLI de Gemini (u otro CLI con suscripción) si se quiere usar con HDP | Solo hay adaptadores para los CLI instalados y probados de verdad en esta máquina: `claude` y `codex`. `opencode` está instalado pero no tiene adaptador todavía | D-44 |
 | Instalar un JDK y Maven | Verificar de verdad el pack de Java; hoy sus comandos se prueban contra un doble | D-21 |
 | Encender Docker y tener una imagen local con el toolchain | Ejecutar las 3 pruebas omitidas del sandbox de contenedor. En macOS ya no hace falta para estar aislado | D-06 |
-| Autorizar un gasto de suscripción para medir con un modelo real | Ejecutar el benchmark de eficiencia y un experimento con repeticiones (3 o más por escenario) | D-37, D-34 |
+| Autorizar un gasto de suscripción para medir a escala | Ejecutar el benchmark de eficiencia y un experimento con repeticiones (3 o más por escenario). Una sola tarea T2 con Codex gasta unos 176.000 tokens brutos | D-37, D-34 |
 | Decidir licencia y nombre público si algún día se distribuye | Hoy es un paquete privado sin licencia concedida | D-01 |
-| Fusionar la rama `v9-mvp-2-12` en `main` | El trabajo está confirmado en la rama; no hay remoto y nada se publicó | D-05 |
+| Publicar el repositorio si se quiere | Todo el trabajo está en `main`; no hay remoto y nada se publicó | D-05 |
 | Probar en Linux | Solo se ha ejecutado en macOS | D-03 |
 
 ## Decisiones tomadas
@@ -32,16 +33,16 @@ local como camino soportado; se indica cuándo convendría cambiarlo) o **Del re
 | ID | MVP | Decisión | Qué se decidió y por qué | Estado |
 |---|---|---|---|---|
 | D-01 | 1 | Licencia, nombre público y distribución | Paquete privado (`private: true`, `license: UNLICENSED`), nombre `hdp`. No se concede ninguna licencia hasta que el responsable elija una: es la única opción que no lo compromete | Del responsable |
-| D-02 | 1 | Proveedor de inferencia `strict` real | Proveedor `anthropic-api` sobre la API de mensajes con `fetch`, sin SDK, sin reintentos y sin cambio automático de modelo: cada llamada se cuenta antes (`count_tokens`), se limita su salida y se liquida con el uso que devuelve el servicio. Probado contra `tests/support/fake-anthropic-api.ts`; nunca contra el servicio (no hay clave) | Implementado; falta la clave |
+| D-02 | 1 | Proveedor de inferencia real | **Los CLI con suscripción son el camino de HDP, no las API con clave** (decisión del responsable, 2026-12-02). Proveedores reales: `claude-code`, `claude-code-agent`, `codex` y `codex-agent`. Un CLI decide por dentro cuántas llamadas hace, así que solo corre `monitored`: no hay proveedor `strict` con modelo real y no se busca. El proveedor `anthropic-api`, añadido el mismo día, se retiró (está en el historial de git, commit `0f0a0bd`) | Implementado |
 | D-03 | 1 | Plataformas soportadas | macOS es la plataforma soportada y probada. En Linux no hay sandbox del sistema operativo (`auto` cae a contenedor o a proceso) y no se ha ejecutado; Windows no se soporta. `hdp doctor` dice qué plataforma y qué aislamiento encontró | Implementado (macOS) |
-| D-04 | 1 | Presupuestos por tier y cuotas | Se mantienen los valores de la especificación (§13.3): son configurables en `tasks.tiers` y cambiarlos sin medir sería adivinar. Lo que sí se hizo es poder medirlos: un experimento que cambia `tasks.tiers` da a cada brazo el presupuesto de su propia configuración (M-54). Primera medición real en D-11 | Implementado (medible) |
-| D-05 | 2 | Commits y ramas | Un commit por incremento en la rama `v9-mvp-2-12`, después de pasar la suite completa. Sin push (no hay remoto) y sin fusionar en `main` | Implementado |
+| D-04 | 1 | Presupuestos por tier y cuotas | Los valores de la especificación (§13.3) dimensionan el trabajo y no se cambian. Encima se permite lo que el proveedor de las tareas relee en cada llamada (D-11). Un experimento que cambia `tasks.tiers` da a cada brazo el presupuesto de su propia configuración (M-54) | Implementado |
+| D-05 | 2 | Commits y ramas | Un commit por incremento, después de pasar la suite completa, directamente en `main` (pedido por el responsable el 2026-12-02; la rama `v9-mvp-2-12` se fusionó por fast-forward). Sin push: no hay remoto | Implementado |
 | D-06 | 2 | Aislamiento para ejecutar checks | `execution.sandbox.mode: auto` por defecto: contenedor si hay una imagen configurada y disponible; si no, el sandbox del sistema operativo (macOS: sin red, escritura solo en la copia, el directorio del usuario oculto); si no, proceso. El modo proceso no es una frontera y la auditoría lo declara «no verificable». HDP nunca descarga imágenes | Implementado |
 | D-07 | 2 | Quién aprueba una entrega | Separación de funciones configurable: `governance.separationOfDuties.decisions` puede incluir `delivery` (desde el riesgo `deliveryFromRisk`), `change-set`, `skill-promotion` y `harness-promotion`. Con ella, quien creó la tarea o lanzó el run no lo aprueba. Apagada por defecto: en una máquina de una sola persona bloquearía todo. La identidad es la cuenta del sistema operativo: se afirma, no se autentica (ADR-020) | Implementado |
 | D-08 | 3 | Repositorios remotos: credenciales y hosts | No se añade manejo de credenciales. El clon usa el git del usuario sin pedir nada (`GIT_TERMINAL_PROMPT=0`): lo que su git puede clonar sin preguntar, HDP lo materializa. Cambiarlo cuando haya un host real que integrar (D-16) | Registrado |
 | D-09 | 4 | Context7 u otro índice de documentación | No se integra: enviaría a un tercero qué paquetes y versiones usa cada repositorio. La documentación sale del paquete instalado (tipos y README de la versión exacta), que es más fiel a la versión en uso. El puerto `DocumentationSource` queda para un índice interno | Registrado |
 | D-10 | 4 | Modo `online` de Technology Intelligence | `offline` sigue siendo el valor por defecto; `online` lo activa cada workspace a sabiendas. La lista de registries aprobados solo se puede estrechar al bajar de capa (M-41). Los nombres de `privateScopes` nunca salen. No se añadieron pruebas en vivo a la suite: la haría depender de la red | Implementado |
-| D-11 | 6 | Presupuesto del agente real | El agente externo ya no gasta sin techo: HDP lee cada turno (`stream-json`) y lo detiene donde termina el presupuesto. Medido el 2026-12-02 con el CLI 2.1.334 en una corrección T2: con 15.000 tokens autorizados se detuvo tras 2 turnos en 12.901 (antes: 24.549); con 40.000 terminó y verificó en 4 turnos y 22.052. Los valores por defecto no se cambian con dos mediciones; un workspace que use `claude-code-agent` debería poner `tasks.tiers.T2.initialTokens: 30000` (cada turno del CLI cuesta unos 6.000 tokens antes de hacer nada) | Implementado |
+| D-11 | 6 | Presupuesto del agente real | Dos cosas. **Corte**: HDP detiene al agente donde termina el presupuesto; con Claude lee cada turno, con Codex (que solo informa al final) estima las llamadas por los pasos que ve. **Tamaño**: cada llamada de un CLI relee sus propias instrucciones (Claude ≈ 3.850 tokens, Codex ≈ 18.300) y el contexto que HDP le dio; el presupuesto de una tarea permite eso por cada llamada del tier, encima de lo del trabajo (§13.1: n llamadas cuestan n veces el contexto inicial). T2 queda en 93.800 tokens con `claude-code-agent` y 209.400 con `codex-agent`. Medido el 2026-12-02 en la misma corrección T2: Claude terminó y verificó con 22.297 tokens; Codex, con 175.868 (91 % relectura de caché) | Implementado |
 | D-12 | 6 | ¿`hdp apply` crea rama y commit? | No. Deja el cambio sin confirmar en el árbol de trabajo: el commit es el acto con el que una persona se hace responsable del cambio, y sus hooks y su firma son suyos | Registrado |
 | D-13 | 7 | Aislamiento de Code Mode y herramientas CLI | Los programas de Code Mode corren además confinados por el sandbox del sistema operativo de D-06. Las herramientas CLI siguen siendo procesos del host con entorno mínimo: las registra una persona con su manifiesto y a menudo necesitan red o archivos que un sandbox genérico les negaría; cada llamada pasa por el gateway de herramientas | Implementado (Code Mode) |
 | D-14 | 7 | Almacén de secretos | Solo referencias `env://NOMBRE`, resueltas al llamar. Un llavero o Vault se añade cuando exista un despliegue compartido; para una máquina de desarrollo, el entorno basta y no guarda nada en el estado | Registrado |
@@ -74,6 +75,7 @@ local como camino soportado; se indica cuándo convendría cambiarlo) o **Del re
 | D-41 | 12 | Optimizadores de configuración o prompts (DSPy, GEPA, ACE) | No se integran: un candidato lo escribe una persona o es una ablation con nombre. Cualquiera que se añada pasa por la misma evaluación | Registrado |
 | D-42 | 12 | Copias del estado | `hdp maintenance backup` y `hdp maintenance restore` (verifica la copia y guarda lo que reemplaza). Frecuencia y destino son de quien opera: HDP no programa tareas | Implementado |
 | D-43 | 12 | Declarar la v9.0 implementada | No se declara completa. Sí se declara: los 12 MVP con su Definition of Done como pruebas, un proveedor estricto, aislamiento real en macOS e instalación certificable. Falta validarla con un modelo real a escala (D-37). Ver `docs/audit-v9.0.md` | Registrado |
+| D-44 | – | Para qué proveedores se construye | Para los CLI que el responsable usa con su suscripción. Solo se escribe un adaptador para un CLI instalado que se pueda ejercitar de verdad: hoy `claude` (2.1.334) y `codex` (0.172.0). `agents.runs` nombra el que ejecuta las tareas; `agents.default`, el de las inferencias sueltas | Implementado |
 
 ## Límites conocidos
 
@@ -220,6 +222,10 @@ local como camino soportado; se indica cuándo convendría cambiarlo) o **Del re
 | L-139 | 12 | El mantenimiento informa de lo que ve en el estado local. No detecta versiones nuevas de modelos, del Claude CLI, de adaptadores ni del propio HDP, ni propone migraciones del harness |
 | L-140 | 12 | Una ablation de un mecanismo que las tareas del workspace no usan termina sin diferencia medible (ocurre con `no-repository-map` en los fixtures): dice que no se observó beneficio aquí, no que el mecanismo sobre |
 | L-141 | 12 | Las tareas que un experimento repite y sus copias quedan hasta `hdp maintenance clean`; las tareas en sí (registros, evidencia) no se borran nunca |
+| L-142 | – | Codex informa lo que gastó solo al terminar y no cuenta sus llamadas. El corte por presupuesto es una estimación por lo bajo (pasos vistos × lo que una llamada relee): no corta antes de tiempo, pero una invocación puede terminar por encima del límite, y entonces el presupuesto queda bloqueado después del hecho |
+| L-143 | – | El agente de Codex ejecuta comandos de shell dentro de su propio sandbox (sin red, escritura solo en la copia), pero puede leer lo que el usuario puede leer. El de Claude no tiene shell: solo lee y edita archivos de la copia |
+| L-144 | – | Los tokens brutos de un CLI son sobre todo relectura de caché (91 % en la ejecución de Codex). El presupuesto los cuenta, como manda la especificación (§13.1), así que no es comparable entre CLI: la misma tarea costó 22.297 con Claude y 175.868 con Codex |
+| L-145 | – | Con un CLI de suscripción `hdp audit system` no certifica: AUD-03 queda «no verificable», porque el consumo de un CLI se conoce después y no se limita antes de cada llamada. Es el uso previsto de HDP, y el control dice la verdad sobre él |
 
 ## Mejoras y correcciones propuestas
 

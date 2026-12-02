@@ -18,22 +18,23 @@ Lo que sí se puede afirmar, con pruebas que lo respaldan:
   la especificación no), **14 parciales** y **0 pendientes**.
 - Los invariantes del kernel K-01 a K-14 están cubiertos por pruebas, y 11 de ellos además por
   un control que se evalúa sobre una instalación real (`hdp audit system`).
-- Existe un proveedor de inferencia `strict` real (`anthropic-api`), el código candidato se
-  ejecuta aislado por el sistema operativo en macOS, el journal es una cadena de hashes y una
-  instalación por defecto puede certificarse.
-- El agente real ya no gasta sin techo: con 15.000 tokens autorizados se detuvo en 12.901
-  (antes, 24.549).
+- La inferencia real pasa por los CLI con suscripción, Claude y Codex, que es el uso para
+  el que se construye HDP (D-02, ADR-018). El agente ya no gasta sin techo, y el presupuesto
+  por defecto alcanza para que termine.
+- El código candidato se ejecuta aislado por el sistema operativo en macOS, el journal es
+  una cadena de hashes y una instalación con el proveedor determinista puede certificarse.
 
 Lo que impide declararla implementada:
 
-1. **Ningún pipeline completo se ha ejecutado con un modelo real.** Hay cuatro comprobaciones
-   reales con el Claude CLI: el *spike* del adaptador de un turno (MVP 1) y tres correcciones
-   T2 con el adaptador agéntico (una en el MVP 6 y dos el 2026-12-02, una detenida por
-   presupuesto y otra terminada y verificada con 22.052 tokens). Aprendizaje, experimentos y
+1. **Ningún pipeline completo se ha ejecutado con un modelo real.** Las comprobaciones reales
+   son los *spikes* de cada adaptador y la misma corrección T2 ejecutada cinco veces: cuatro
+   con el Claude CLI y una con el Codex CLI (tabla en ADR-018). Aprendizaje, experimentos y
    benchmarks solo se han ejecutado con el proveedor determinista guionizado: prueban el
    mecanismo, no el beneficio (D-37).
-2. **El proveedor `strict` real no se ha ejecutado contra el servicio.** `anthropic-api` está
-   probado contra un servidor local que imita la API; no hay clave en esta máquina (D-02).
+2. **Con un CLI no hay techo estricto, y no lo habrá.** Un CLI decide por dentro cuántas
+   llamadas hace: HDP lo detiene entre turnos (Claude) o por estimación (Codex), y una
+   invocación puede terminar algo por encima del límite (L-142). Por eso una instalación que
+   usa un CLI no certifica (L-145). Es el uso previsto, y se declara tal cual.
 3. **Los adaptadores externos que nombra la especificación no están.** Context7, GitHub/GitLab,
    Renovate, OpenRewrite, SkillOpt, endoflife.date contra el servicio real, verificadores de
    contratos (oasdiff, Buf, Pact), Sigstore/SLSA, plataformas de incidentes y telemetría. Se
@@ -52,7 +53,7 @@ Lo que impide declararla implementada:
   Definition of Done y qué queda fuera; el detalle por entregable está en `docs/status.md`.
 - `pnpm check` (`tsc --noEmit` sobre todas las áreas, incluidas sus pruebas, y Biome): sin
   errores.
-- `pnpm test`: **906 pruebas, 903 pasan, 0 fallan, 3 omitidas** (las tres del sandbox de
+- `pnpm test`: **905 pruebas, 902 pasan, 0 fallan, 3 omitidas** (las tres del sandbox de
   contenedor, porque el demonio de Docker no responde). Ninguna gasta tokens ni usa la red.
 - `tests/architecture/boundaries.test.ts` hace cumplir la dirección de dependencias: `core`
   no importa nada de fuera, ningún módulo salvo `platform/harness-factory` conoce un
@@ -66,7 +67,7 @@ el producto; las correcciones están al final de la sección de cada MVP en `doc
 
 | MVP | Verificado | Equivalente local | Parcial | Lo que queda fuera |
 |---|---|---|---|---|
-| 1 Trusted Resource Kernel | 7 | – | – | Proveedor `strict` real sin ejecutar contra el servicio (D-02) |
+| 1 Trusted Resource Kernel | 7 | – | – | Los proveedores reales son CLI: solo `monitored` (D-02) |
 | 2 Engineering Foundation | 8 | – | – | Complejidad y duplicación solo como comandos del perfil; sandbox de contenedor sin ejecutar aquí (el del sistema operativo sí) |
 | 3 Repository & System Intelligence | 8 | – | – | Grafo solo de relaciones declaradas, `package.json` y rutas OpenAPI; orígenes remotos sin probar (D-08) |
 | 4 Technology Intelligence | 6 | – | 2 | Adaptador de Context7 (D-09); detección de uso de APIs deprecadas |
@@ -117,9 +118,9 @@ hdp maintenance backup && hdp audit system   CERTIFIED: 15 passed, 0 failed, 0 n
 
 Certificar exige que los 15 controles pasen (D-40, ADR-019). No certifica:
 
-- una instalación con un proveedor `monitored` consentido (el Claude CLI): AUD-03 queda «no
-  verificable», porque su consumo se conoce después y no se limita antes. Es coherente con la
-  especificación (§13.5), no un defecto de la auditoría;
+- una instalación con un CLI consentido (Claude o Codex), que es el uso previsto: AUD-03
+  queda «no verificable», porque su consumo se conoce después y no se limita antes de cada
+  llamada. Es coherente con la especificación (§13.5), no un defecto de la auditoría;
 - una instalación sin sandbox del sistema operativo ni contenedor: AUD-09 queda «no
   verificable».
 
@@ -139,9 +140,9 @@ máquina.
 
 | Tema | Estado | Decisión |
 |---|---|---|
-| Proveedor de inferencia `strict` real | Implementado; sin ejecutar contra el servicio (falta la clave) | D-02 |
+| Proveedor de inferencia `strict` real | No hay ni se busca: la inferencia real va por CLI con suscripción, que solo corren `monitored` | D-02, D-44 |
 | Pipeline con modelo real (aprendizaje, experimentos, benchmarks) | Nunca ejecutado; el mecanismo de repeticiones y ruido está listo | D-34, D-37 |
-| Presupuestos por tier calibrados | Valores de la especificación; ya se pueden medir con un experimento. Una medición real: T2 no alcanza para el agente del CLI | D-04, D-11 |
+| Presupuestos por tier calibrados | Valores de la especificación para el trabajo, más lo que cada llamada del CLI relee (medido). Se pueden medir con un experimento | D-04, D-11 |
 | Publicar ramas y PR en un host de código | Host local | D-16 |
 | Context7 | Puerto y documentación desde el paquete instalado | D-09 |
 | Fuentes en línea (registry, OSV, endoflife.date) como modo normal | `offline` por defecto | D-10, D-27 |
@@ -158,12 +159,10 @@ máquina.
 
 En orden de lo que más cambia la conclusión. Todo requiere una acción del responsable:
 
-1. Autorizar un gasto de suscripción (o de API) y ejecutar con un modelo real el benchmark de
-   eficiencia y un experimento con 3 o más repeticiones por escenario (D-37).
-2. Poner una `ANTHROPIC_API_KEY` y ejecutar una tarea con `anthropic-api` contra el servicio
-   (D-02).
-3. Instalar un JDK para ejecutar el pack de Java de verdad, y encender Docker para las tres
+1. Autorizar un gasto de suscripción y ejecutar con un CLI real el benchmark de eficiencia y
+   un experimento con 3 o más repeticiones por escenario (D-37).
+2. Instalar un JDK para ejecutar el pack de Java de verdad, y encender Docker para las tres
    pruebas omitidas (D-21, D-06).
-4. Probar en Linux (D-03).
-5. Decidir, cuando haya un equipo y un host de código, qué adaptadores externos se integran
+3. Probar en Linux (D-03).
+4. Decidir, cuando haya un equipo y un host de código, qué adaptadores externos se integran
    (D-16, D-36) y si hace falta identidad autenticada para la separación de funciones.

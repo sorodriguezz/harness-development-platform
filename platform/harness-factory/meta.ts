@@ -48,7 +48,7 @@ import {
   touchedPaths,
 } from '../../meta-harness/experiments/index.ts';
 import { harnessContent, harnessDigest, patchHarnessText } from '../../meta-harness/promotion/index.ts';
-import { relaxations } from '../configuration/index.ts';
+import { relaxations, runProvider } from '../configuration/index.ts';
 import type { AssuranceUseCases } from './assurance.ts';
 import type { ExtensionsUseCases } from './extensions.ts';
 import type { CreateTaskInput, HarnessParts } from './harness.ts';
@@ -366,7 +366,7 @@ export class MetaUseCases {
       try {
         const inUse = baselineArm.extensions.configuration().config;
         const proposed = candidateArm.extensions.configuration().config;
-        provider = options.provider ?? inUse.agents.default;
+        provider = options.provider ?? runProvider(inUse);
         model = inUse.agents.models[provider]?.default;
         // What the candidate takes away from a control is known from the two configurations.
         structural = relaxations(inUse, proposed).map(

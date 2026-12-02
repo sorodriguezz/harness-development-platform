@@ -52,6 +52,7 @@ import { ReflectiveSkillOptimizer, validateProposal } from '../../learning/optim
 import { readSkill, type Skill, skillFromFiles } from '../../learning/skills/index.ts';
 import { repositoryPath } from '../../systems/workspace/index.ts';
 import { compareVersions, satisfies } from '../../technology/index.ts';
+import { runProvider } from '../configuration/index.ts';
 import type { AssuranceUseCases } from './assurance.ts';
 import type { ExtensionsUseCases } from './extensions.ts';
 import type { CreateTaskInput, HarnessParts, InferInput } from './harness.ts';
@@ -859,7 +860,7 @@ export class LearningUseCases {
     if (baseline.digest === candidate.digest)
       throw new HdpError('conflict', `${candidateId} is the version already installed`);
     const config = loadedConfig.config;
-    const provider = options.provider ?? config.agents.default;
+    const provider = options.provider ?? runProvider(config);
     const model = config.agents.models[provider]?.default;
     const candidateSkill = this.#deps.router.skillOf(candidateId);
     const replayed = [...dataset.validation, ...dataset.holdout];

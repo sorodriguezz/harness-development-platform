@@ -353,8 +353,9 @@ auditoría de la v9.0 completa en [`docs/audit-v9.0.md`](docs/audit-v9.0.md).
 ## Requisitos
 
 Node.js 26 o superior (ejecuta TypeScript directamente y trae SQLite), pnpm y git.
-El Claude CLI solo hace falta para los proveedores `claude-code` y `claude-code-agent`, y
-una `ANTHROPIC_API_KEY` solo para `anthropic-api`. En macOS el código candidato se ejecuta
+Para usar un modelo real hace falta un CLI con suscripción en el que hayas iniciado sesión:
+`claude` (proveedores `claude-code` y `claude-code-agent`) o `codex` (`codex` y
+`codex-agent`). HDP no usa claves de API. En macOS el código candidato se ejecuta
 confinado por el sistema operativo; Docker es opcional
 ([ADR-016](docs/adr/016-verification-sandbox.md)).
 
@@ -392,55 +393,52 @@ proveedor, `6` rechazado por gobierno, `7` cancelado, `8` conflicto, `9` verific
 El estado de ejecución vive fuera del workspace, en `~/.local/state/hdp/<workspace>/`
 (`HDP_STATE_DIR` lo cambia), para que quede fuera del alcance de escritura de un agente.
 
-## Modos de gobierno y uso de la suscripción de Claude
+## Usarlo con tu suscripción de Claude o de Codex
 
-Por defecto `resources.enforcement` es `strict` y el proveedor es `native-governed`, que no
-llama a ningún modelo: sirve para demostrar y probar las garantías sin coste.
-
-El proveedor `claude-code` usa el Claude CLI con el login de tu suscripción. Es un agente
-externo: HDP admite y contabiliza cada invocación, pero no puede controlar los turnos internos
-del CLI, así que **solo corre en modo `monitored`** y requiere consentimiento explícito en
-`harness.yaml`:
+HDP no llama a un modelo por clave de API. La inferencia real pasa por el CLI en el que ya
+iniciaste sesión con tu suscripción: `claude` o `codex`. Por defecto el proveedor es
+`native-governed`, que no llama a ningún modelo y sirve para probar las garantías sin coste;
+para trabajar de verdad se nombra un CLI en `harness.yaml`:
 
 ```yaml
 apiVersion: hdp.io/v1
 kind: Harness
 agents:
+  default: claude-code          # inferencias sueltas: clasificación, hdp infer
+  runs: claude-code-agent       # el que cambia código en hdp run (o codex-agent)
   governance:
-    monitoredConsent: [claude-code]
-  models:
-    claude-code: { default: haiku, effort: low }
+    monitoredConsent: [claude-code, claude-code-agent]
 ```
+
+| Proveedor | CLI | Qué hace |
+|---|---|---|
+| `claude-code` | `claude` | Una inferencia sin herramientas |
+| `claude-code-agent` | `claude` | Agente que lee y edita archivos en la copia aislada del run |
+| `codex` | `codex` | Una inferencia |
+| `codex-agent` | `codex` | Agente que ejecuta comandos y edita archivos en la copia aislada |
 
 ```bash
-hdp doctor                                   # muestra en qué modo se admite cada proveedor
-hdp infer --task TASK-0001 --provider claude-code --prompt "..."
-hdp eval run baseline --provider claude-code # mide consumo real (gasta suscripción)
+hdp doctor                 # qué CLI encontró y en qué modo admite cada proveedor
+hdp run TASK-0001          # usa agents.runs
+hdp run TASK-0001 --provider codex-agent
 ```
 
-En modo `monitored` el uso es el que reporta el proveedor y la reserva previa es una
-estimación. Si el consumo real supera lo reservado queda registrado como incidente; nunca se
-promete un techo estricto. Los detalles medidos están en [ADR-005](docs/adr/005-inference-providers.md).
+Un CLI es un agente externo: decide por dentro cuántas llamadas hace. Por eso **solo corre
+en modo `monitored`** y necesita tu consentimiento explícito (`monitoredConsent`). Lo que HDP
+sí hace con él:
 
-El agente `claude-code-agent` (el que edita código en `hdp run`) se lee turno a turno y se
-detiene donde termina el presupuesto de la tarea. Cada turno del CLI cuesta unos 6.000 tokens
-antes de hacer nada, y una corrección pequeña midió 22.052: si lo usas, sube el presupuesto
-inicial del tier o pásalo por tarea.
+- **Lo detiene donde termina el presupuesto de la tarea.** Con Claude lee cada turno; con
+  Codex, que solo informa al final, estima las llamadas por los pasos que ve, así que puede
+  terminar algo por encima.
+- **Le da un presupuesto que alcanza.** Cada llamada de un CLI relee sus propias
+  instrucciones (Claude ≈ 3.850 tokens, Codex ≈ 18.300) y el contexto que se le dio. El
+  presupuesto de la tarea lo permite por cada llamada del tier, encima de lo del trabajo.
+- **Trabaja en una copia aislada** y lo que cambia fuera del alcance se revierte. El
+  veredicto lo da el motor de verificación, no el agente.
 
-```yaml
-tasks:
-  tiers:
-    T2: { initialTokens: 30000 }
-```
-
-Para un techo estricto con un modelo real está `anthropic-api`, que usa la API con una clave
-(`ANTHROPIC_API_KEY`) en lugar de la suscripción: cuenta los tokens antes de llamar, limita
-la salida y no reintenta por su cuenta. Está probado contra un servidor que imita la API, no
-contra el servicio ([ADR-018](docs/adr/018-strict-provider-and-bounded-agent.md)).
-
-```bash
-hdp infer --task TASK-0001 --provider anthropic-api --prompt "..."
-```
+La misma corrección pequeña, medida el 2026-12-02: Claude la terminó y verificó con 22.297
+tokens; Codex, con 175.868, casi todo relectura de caché. Los detalles están en
+[ADR-018](docs/adr/018-subscription-clis.md) y [ADR-005](docs/adr/005-inference-providers.md).
 
 ## Lo que decide una persona
 

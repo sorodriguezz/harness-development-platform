@@ -72,6 +72,12 @@ const harnessConfigSchema = z.looseObject({
   agents: z
     .looseObject({
       default: z.string().default('native-governed'),
+      /**
+       * The provider a run uses when none is named: the one that changes code. Without it,
+       * `default`. An agent that edits files by itself goes here, not in `default`, which
+       * also answers plain inferences (classification, `hdp infer`, the optimizer).
+       */
+      runs: z.string().optional(),
       governance: z
         .looseObject({
           requireUsageReporting: z.boolean().default(true),
@@ -536,4 +542,9 @@ export function loadHarnessConfig(workspaceRoot: string): LoadedHarnessConfig {
 
 export function tierLimits(config: HarnessConfig, tier: 0 | 1 | 2 | 3 | 4 | 5): TierLimits {
   return config.tasks.tiers[`T${tier}`];
+}
+
+/** The provider that runs tasks: the one named for runs, or the default one. */
+export function runProvider(config: HarnessConfig): string {
+  return config.agents.runs ?? config.agents.default;
 }

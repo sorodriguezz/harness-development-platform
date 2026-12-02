@@ -1,0 +1,90 @@
+# ADR-018 — Los CLI con suscripción son el camino de la inferencia real
+
+**Estado:** aceptado · **Fecha:** 2026-12-02 · **Especificación:** §13.1, §13.4, §13.5, ECO-007, ECO-008 · **Decisiones:** D-02, D-04, D-11, D-34, D-44
+
+## Contexto
+
+HDP se construye para usarse con los CLI que el responsable ya paga con una suscripción
+(Claude, Codex y similares), no con modelos por clave de API. Un CLI es un agente externo:
+decide por dentro cuántas llamadas al modelo hace, así que solo puede correr `monitored`
+(§13.5). Eso deja dos problemas que la especificación no resuelve sola:
+
+- **No hay techo.** En la primera ejecución real una corrección de una línea gastó 24.549
+  tokens con 15.000 autorizados.
+- **Los presupuestos por tier no alcanzan.** Dimensionan el trabajo suponiendo que HDP
+  controla el contexto. Un CLI envía además, en cada llamada, sus propias instrucciones y
+  herramientas, y relee el prompt que se le dio.
+
+El mismo día se añadió y se retiró un proveedor por API (`anthropic-api`): el responsable no
+usa claves de API, de modo que nunca se habría ejecutado contra el servicio. Está en el
+historial (commit `0f0a0bd`).
+
+## Decisión
+
+1. **Proveedores reales: `claude-code`, `claude-code-agent`, `codex`, `codex-agent`.** Los dos
+   primeros usan el Claude CLI; los otros, `codex exec`. Los `-agent` editan archivos por sí
+   mismos dentro de la copia aislada de un run; los otros contestan una inferencia. Todos
+   usan el login de la suscripción: las variables de clave de API no se les pasan.
+2. **Solo se escribe un adaptador para un CLI instalado que se pueda ejercitar de verdad.**
+   Sus capacidades se miden, no se suponen. Hoy: `claude` 2.1.334 y `codex` 0.172.0.
+3. **`agents.runs` nombra al que ejecuta las tareas**; `agents.default`, al de las
+   inferencias sueltas (clasificación, `hdp infer`, el optimizador). Ambos necesitan
+   consentimiento en `agents.governance.monitoredConsent`.
+4. **El presupuesto permite lo que cada llamada relee.** Por la fórmula de §13.1 (n llamadas
+   cuestan n veces el contexto inicial), a los tokens del tier se suma, por cada llamada que
+   el tier permite, lo que el proveedor de las tareas añade por su cuenta
+   (`fixedOverheadTokens`, medido) y, si es un agente que lleva su propio bucle, el contexto
+   que HDP le da (`context.budgetByTier`). Un límite que una persona pone a mano
+   (`--max-tokens`) no se toca. Con el proveedor que no llama a ningún CLI nada cambia.
+
+   | Proveedor de las tareas | Añade por llamada | T2 (15.000 de trabajo, 8 llamadas) |
+   |---|---|---|
+   | `native-governed` | 0 | 15.000 |
+   | `claude-code-agent` | 3.850 + 6.000 de contexto | 93.800 |
+   | `codex-agent` | 18.300 + 6.000 de contexto | 209.400 |
+
+5. **El agente se detiene donde termina el presupuesto.** El gateway le pasa un techo para
+   la llamada: lo reservado más lo libre en todos los límites, sin tocar la reserva de
+   finalización.
+   - Claude informa cada turno (`stream-json`): cuando la suma lo alcanza, se mata el
+     proceso y se liquida lo visto.
+   - Codex informa solo al terminar. HDP ve los pasos que completa (comandos, cambios de
+     archivo) y lo detiene cuando una llamada más, a lo que una llamada relee como mínimo,
+     pasaría el techo. Lo que se liquida entonces es esa estimación, marcada `estimated`.
+6. **Cada proveedor declara dónde corre.** El optimizador de skills no envía experiencias a
+   un proveedor externo salvo `skills.optimization.allowExternalModel: true`.
+
+## Evidencia
+
+Pruebas con dobles de cada CLI (`tests/support/fake-claude.ts`, `tests/support/fake-codex.ts`)
+sobre resultados capturados de los CLI reales. Ejecuciones reales del 2026-12-02, todas la
+misma corrección T2 de `fixtures/scheduling`:
+
+| CLI | Autorizado | Resultado | Llamadas | Tokens brutos |
+|---|---|---|---|---|
+| Claude (antes del corte) | 15.000 | terminó; exceso registrado | 6 | 24.549 |
+| Claude | 15.000 | detenido, `budget-exhausted` | 2 | 12.901 |
+| Claude | 40.000 | terminado y verificado | 4 | 22.052 |
+| Claude, presupuesto por defecto | 45.800 | terminado y verificado | 4 | 22.297 |
+| Codex, presupuesto por defecto | 161.400 | terminado y verificado; **pasó el límite** | ≥5 | 175.868 |
+
+Las dos últimas se hicieron cuando el presupuesto solo sumaba lo que el CLI añade. La de
+Codex mostró que también relee el contexto que se le da (159.616 de sus 175.868 tokens son
+lectura de caché), y por eso se sumó el contexto del tier: con la regla actual su límite es
+209.400. Esa última cifra no se volvió a ejecutar.
+
+## Consecuencias y límites
+
+- Los tokens brutos no son comparables entre CLI: la misma tarea costó ocho veces más en
+  Codex que en Claude, casi todo relectura de caché. La especificación manda contarla
+  (§13.1), y el presupuesto la cuenta.
+- Con Codex el corte es una estimación por lo bajo: no corta antes de tiempo, pero una
+  invocación puede terminar sobre el límite; se sabe cuando informa, y el presupuesto queda
+  bloqueado hasta que una persona lo amplíe (L-142).
+- El agente de Codex tiene shell dentro de su propio sandbox (sin red, escritura solo en la
+  copia) y puede leer lo que el usuario puede leer. El de Claude solo lee y edita archivos
+  de la copia (L-143).
+- Con un CLI consentido, `hdp audit system` no certifica: AUD-03 queda «no verificable»
+  (L-145). Es coherente con §13.5.
+- No hay adaptador para Gemini (no está instalado) ni para OpenCode (instalado, sin
+  adaptador todavía).

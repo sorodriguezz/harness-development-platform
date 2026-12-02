@@ -29,7 +29,9 @@ node apps/cli/main.ts --help
   códigos de salida y digests. Nunca de lo que diga un agente o un modelo.
 - Las pruebas van junto al código (`*.test.ts`); las de extremo a extremo y adversariales en
   `tests/`. Usan el proveedor `native-governed`, `tests/support/fake-claude.ts` o
-  `tests/support/fake-anthropic-api.ts`. Ninguna prueba llama a un modelo real ni a la red.
+  `tests/support/fake-codex.ts`. Ninguna prueba llama a un modelo real ni a la red.
+- La inferencia real pasa por los CLI con suscripción (`claude`, `codex`). No añadir
+  proveedores por clave de API: el responsable del proyecto no los usa.
 - No crear carpetas, stubs ni tablas para capacidades que el MVP activo no ejecuta y prueba.
 
 ## Registro de pendientes

@@ -165,12 +165,15 @@ export class ClaudeCodeAdapter implements ModelProvider {
       tokenCounting: 'estimated',
       deterministic: false,
       location: 'external',
-      fixedOverheadTokens: 700,
+      // Measured with a call that only answered "ok": 658 tokens without tools, 3,870 with
+      // the five tools of the agentic mode.
+      fixedOverheadTokens: this.#agentic ? 3_850 : 700,
+      ...(this.#agentic ? { workspaceAgent: true } : {}),
       notes: [
         'usageReporting: the result reports aggregate input, cache, output and thinking tokens for the invocation.',
         'preInferenceControl: one invocation can run several model turns (4 observed when output was truncated). HDP admits the invocation, not each turn; it reads every turn as it is reported and stops the CLI once the turns have used what the task still allows, so the excess is at most the turn under way.',
         'outputLimit: CLAUDE_CODE_MAX_OUTPUT_TOKENS caps each turn, thinking included, but the CLI retries a truncated turn, so the invocation is not bounded by it.',
-        'contextControl: about 650 input tokens are added by the CLI even with --system-prompt and no tools.',
+        'contextControl: about 650 input tokens are added by the CLI even with --system-prompt and no tools, and about 3,850 with the tools of the agentic mode; they go with every model turn, most of them read from the cache.',
         'cancellation: the process is killed. A turn under way is not reported, so what a cancelled invocation used is not known.',
         'tokenCounting: no provider tokenizer without an API key; input is estimated before the call.',
         'Authenticates with the Claude subscription login. API key variables are not forwarded.',

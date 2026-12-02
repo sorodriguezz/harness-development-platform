@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ClaudeCodeAdapter } from '../../adapters/agents/claude-code/index.ts';
+import { CODEX_CALL_OVERHEAD, CodexAdapter } from '../../adapters/agents/codex/index.ts';
 import { NativeGovernedProvider } from '../../adapters/models/native-governed/index.ts';
 import { HdpError, type ModelProvider, type ProviderRequest } from '../../core/contracts/index.ts';
 import { loadSpecification, type TaskSpecification } from '../../engineering/specifications/index.ts';
@@ -17,6 +18,7 @@ import { cleanup, git, runCli, spawnCli, tempDir } from '../support/workspace.ts
 
 const FIXTURE = fileURLToPath(new URL('../../fixtures/scheduling', import.meta.url));
 const FAKE_CLAUDE = fileURLToPath(new URL('../support/fake-claude.ts', import.meta.url));
+const FAKE_CODEX = fileURLToPath(new URL('../support/fake-codex.ts', import.meta.url));
 const TARGET = 'src/domain/interval.ts';
 const CORRECT = readFileSync(join(FIXTURE, TARGET), 'utf8');
 const GOOD = 'a.start < b.end && b.start < a.end';
@@ -759,5 +761,90 @@ describe('run commands through the CLI', () => {
     } finally {
       context.dispose();
     }
+  });
+});
+
+describe('a CLI with a subscription as the agent that runs tasks', () => {
+  const codex = (env: NodeJS.ProcessEnv) =>
+    new CodexAdapter({
+      agentic: true,
+      command: [process.execPath, FAKE_CODEX],
+      env: { ...process.env, ...env },
+    });
+  // The one that changes code is named once; plain inferences keep their own provider.
+  const asRunner = 'agents:\n  runs: codex-agent\n  governance:\n    monitoredConsent: [codex-agent]\n';
+  /** What each of the 8 calls of T2 reads again: what the CLI adds and the context of the tier. */
+  const PER_CALL = CODEX_CALL_OVERHEAD + 6_000;
+  /** T2: 15,000 tokens for the work, and that for each call. */
+  const T2 = 15_000 + 8 * PER_CALL;
+
+  it('runs a task with the agent named for runs, and its budget allows what the CLI adds to every call', async () => {
+    const agent = codex({
+      FAKE_CODEX_MODE: 'agentic',
+      FAKE_CODEX_EDITS: JSON.stringify({ [TARGET]: CORRECT }),
+    });
+    await using(
+      { harnessYaml: asRunner, extraProviders: [agent] },
+      async ({ harness, taskId, run, root }) => {
+        assert.equal(harness.getTask(taskId).assessment.tier, 2);
+        const before = harness.budget(taskId);
+        assert.deepEqual([before.maxTokens, before.maxModelCalls], [T2, 8]);
+        assert.equal(harness.estimateTask(taskId).tierCeilingTokens, 60_000 + 8 * PER_CALL);
+
+        const result = await run();
+        assert.deepEqual([result.status, result.stopReason], ['completed', 'verified'], result.stopDetail);
+        assert.equal(result.provider, 'codex-agent');
+        assert.equal(result.attempts[0]?.appliedEdits, 1);
+        assert.equal(readFileSync(join(root, TARGET), 'utf8'), BUGGY, "the user's tree is untouched");
+        // What the CLI reported when it ended is what was charged: two calls of 19,000 and 40 of output.
+        const [reservation] = harness.ledger.listReservations(taskId);
+        assert.deepEqual(
+          [reservation?.mode, reservation?.provider, reservation?.status],
+          ['monitored', 'codex-agent', 'settled'],
+        );
+        const after = harness.budget(taskId);
+        assert.deepEqual([after.consumedTokens, after.modelCalls], [38_040, 2]);
+      },
+    );
+  });
+
+  it('a limit a person gave to the task is the limit, with nothing added', async () => {
+    const agent = codex({ FAKE_CODEX_MODE: 'agentic' });
+    await using(
+      { harnessYaml: asRunner, extraProviders: [agent], maxTokens: 40_000 },
+      async ({ harness, taskId }) => {
+        assert.equal(harness.budget(taskId).maxTokens, 40_000);
+      },
+    );
+  });
+
+  it('with the provider that calls no CLI, a tier is what it was', () =>
+    using({}, async ({ harness, taskId }) => {
+      assert.equal(harness.budget(taskId).maxTokens, 15_000);
+    }));
+
+  it('stops an agent that only reports at the end by the calls its steps imply', async () => {
+    const agent = codex({ FAKE_CODEX_MODE: 'steps', FAKE_CODEX_STEPS: '40', FAKE_CODEX_STEP_MS: '20' });
+    await using({ harnessYaml: asRunner, extraProviders: [agent] }, async ({ harness, taskId, run }) => {
+      const result = await run();
+      assert.deepEqual([result.status, result.stopReason], ['blocked', 'budget-exhausted']);
+      assert.match(result.stopDetail ?? '', /stopped after \d+ step\(s\)/);
+      // Left alone: 41 calls, some 780,000 tokens. It was stopped before the call that would
+      // have passed what the task allowed, and charged the calls it had made.
+      const budget = harness.budget(taskId);
+      const charged = budget.consumedTokens + budget.uncertainTokens;
+      const [failed] = harness.audit({ taskId, types: ['inference.failed'] });
+      const failure = (failed?.payload ?? {}) as { kind?: string; outcome?: string; message?: string };
+      const steps = Number(/stopped after (\d+) step/.exec(failure.message ?? '')?.[1]);
+      const perCall = Number(/at (\d+) tokens or more each/.exec(failure.message ?? '')?.[1]);
+      // Each call: what the CLI adds and the prompt it was given, read again.
+      assert.ok(perCall > CODEX_CALL_OVERHEAD && perCall < PER_CALL + 6_000, `per call ${perCall}`);
+      assert.equal(charged, steps * perCall);
+      assert.ok(charged <= T2 && charged >= T2 * 0.85 - 2 * perCall, `charged ${charged} of ${T2}`);
+      assert.deepEqual([failure.kind, failure.outcome], ['budget-cutoff', 'settled-with-reported-usage']);
+      const workspace = result.workspaces.scheduling as string;
+      assert.equal(existsSync(join(workspace, `step-${steps}.txt`)), true);
+      assert.equal(existsSync(join(workspace, `step-${steps + 3}.txt`)), false);
+    });
   });
 });

@@ -14,6 +14,7 @@ import {
 import { routeModel } from '../../economics/model-router/index.ts';
 import { RunEngine } from '../../execution/runtime/index.ts';
 import { repositoryPath } from '../../systems/workspace/index.ts';
+import { runProvider } from '../configuration/index.ts';
 import type { AssuranceUseCases } from './assurance.ts';
 import type { ContextUseCases } from './context.ts';
 import type { HarnessParts, InferInput } from './harness.ts';
@@ -174,7 +175,12 @@ export class RunsUseCases {
         const route = routeModel(config.agents.routing, { tier, escalated });
         return route.model ? { model: route.model } : {};
       },
-      agentKind: (provider) => (provider === 'claude-code-agent' ? 'workspace' : 'protocol'),
+      // An agent that edits files by itself works in the copy; any other answers with edits.
+      agentKind: (provider) =>
+        gateway.providerIds().includes(provider) &&
+        gateway.describeProvider(provider).capabilities.workspaceAgent
+          ? 'workspace'
+          : 'protocol',
     });
   }
 
@@ -187,7 +193,7 @@ export class RunsUseCases {
     this.#guard();
     return this.#engine.start(
       taskId,
-      { provider: options.provider ?? this.#parts.loadedConfig.config.agents.default },
+      { provider: options.provider ?? runProvider(this.#parts.loadedConfig.config) },
       signal,
     );
   }

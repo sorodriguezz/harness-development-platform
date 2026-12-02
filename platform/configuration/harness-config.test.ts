@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { HdpError } from '../../core/contracts/index.ts';
-import { parseHarnessConfig, tierLimits } from './harness-config.ts';
+import { parseHarnessConfig, runProvider, tierLimits } from './harness-config.ts';
 
 describe('harness configuration', () => {
+  it('the provider that runs tasks is the one named for runs, or the default one', () => {
+    const parse = (raw: unknown) => parseHarnessConfig(raw).config;
+    assert.equal(runProvider(parse({})), 'native-governed');
+    assert.equal(runProvider(parse({ agents: { default: 'claude-code' } })), 'claude-code');
+    const both = parse({ agents: { default: 'claude-code', runs: 'codex-agent' } });
+    assert.deepEqual([both.agents.default, runProvider(both)], ['claude-code', 'codex-agent']);
+  });
+
   it('defaults to strict enforcement, the deterministic provider and the tier table of spec §13.3', () => {
     const { config, notImplemented } = parseHarnessConfig({});
     assert.equal(config.resources.enforcement, 'strict');

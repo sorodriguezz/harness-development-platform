@@ -85,7 +85,7 @@ import {
   sanitizeId,
 } from '../../systems/workspace/index.ts';
 import type { AdmissionController, ExceptionStore, SourceGateway } from '../../technology/index.ts';
-import { type LoadedHarnessConfig, tierLimits } from '../configuration/index.ts';
+import { type LoadedHarnessConfig, runProvider, tierLimits } from '../configuration/index.ts';
 import { AssuranceUseCases } from './assurance.ts';
 import type { Extensions } from './composition.ts';
 import { ContextUseCases } from './context.ts';
@@ -659,12 +659,10 @@ export class Harness {
     const created = immediate(db, () => {
       const taskId = nextSequenceId(db, 'task', 'TASK');
       // The provisional budget exists before any classification inference can run.
+      const provisional =
+        config.tasks.classification.provisionalTokens + this.#overheadOf(config.agents.default);
       const limits = wantsModel
-        ? {
-            maxTokens: config.tasks.classification.provisionalTokens,
-            ceilingTokens: config.tasks.classification.provisionalTokens,
-            maxModelCalls: 1,
-          }
+        ? { maxTokens: provisional, ceilingTokens: provisional, maxModelCalls: 1 }
         : this.#limitsFor(assessment.tier, resolved.maxTokens, notes);
       const budget = ledger.createBudget({
         workspaceId: workspace.id,
@@ -817,10 +815,10 @@ export class Harness {
       risk: task.assessment.risk,
       estimatedTotalTokens: task.assessment.estimatedTotalTokens,
       estimatedContextTokens: task.assessment.estimatedContextTokens,
-      tierCeilingTokens:
-        tier === 6 ? budget.ceilingTokens : tierLimits(this.#parts.loadedConfig.config, tier).maxTokens,
+      tierCeilingTokens: tier === 6 ? budget.ceilingTokens : this.#tierBudget(tier).ceilingTokens,
       authorizedTokens: budget.maxTokens,
-      basis: 'Tier starting values from configuration; they are not measurements.',
+      basis:
+        'Tier starting values from configuration; they are not measurements. What the provider of runs adds to every model call is measured, and allowed on top.',
     };
   }
 
@@ -989,15 +987,62 @@ export class Harness {
       const maxTokens = explicitMax ?? 0;
       return { maxTokens, ceilingTokens: maxTokens };
     }
-    const limits = tierLimits(this.#parts.loadedConfig.config, tier);
+    const limits = this.#tierBudget(tier);
     if (explicitMax !== undefined) {
       return { maxTokens: explicitMax, ceilingTokens: explicitMax, maxModelCalls: limits.maxModelCalls };
     }
+    if (limits.allowance > 0)
+      notes.push(
+        `${limits.provider} reads about ${limits.perCall} tokens again in every model call (${limits.perCallDetail}): the budget allows them for the ${limits.maxModelCalls} call(s) of T${tier}, on top of the ${limits.maxTokens - limits.allowance} for the work.`,
+      );
     return {
-      maxTokens: limits.initialTokens,
-      ceilingTokens: limits.maxTokens,
+      maxTokens: limits.maxTokens,
+      ceilingTokens: limits.ceilingTokens,
       maxModelCalls: limits.maxModelCalls,
     };
+  }
+
+  /**
+   * What a tier allows with the provider that runs tasks. The tiers size the work. Every
+   * model call also reads again what was there before it (spec §13.1: n calls cost n times
+   * the starting context): the instructions and tools a CLI sends on its own, and, for an
+   * agent that runs its own loop, the context HDP gave it. No task can make that smaller, so
+   * it is allowed on top, for as many calls as the tier allows: the budget of the work is
+   * then not spent before the work starts.
+   */
+  #tierBudget(tier: 1 | 2 | 3 | 4 | 5 | 0) {
+    const { config } = this.#parts.loadedConfig;
+    const { gateway } = this.#parts;
+    const limits = tierLimits(config, tier);
+    const provider = runProvider(config);
+    const capabilities = gateway.providerIds().includes(provider)
+      ? gateway.describeProvider(provider).capabilities
+      : undefined;
+    const overhead = capabilities?.fixedOverheadTokens ?? 0;
+    // Only when there is a CLI in between: a provider HDP calls directly is what the tiers assume.
+    const context = capabilities?.workspaceAgent ? config.context.budgetByTier[`T${tier}`] : 0;
+    const perCall = overhead > 0 ? overhead + context : 0;
+    const allowance = perCall * limits.maxModelCalls;
+    return {
+      provider,
+      perCall,
+      perCallDetail:
+        context > 0
+          ? `${overhead} of its own and up to ${context} of context`
+          : 'its own instructions and tools',
+      allowance,
+      maxTokens: limits.initialTokens + allowance,
+      ceilingTokens: limits.maxTokens + allowance,
+      maxModelCalls: limits.maxModelCalls,
+    };
+  }
+
+  /** Tokens a provider adds to every model call. A provider that is not there adds nothing. */
+  #overheadOf(provider: string): number {
+    const { gateway } = this.#parts;
+    return gateway.providerIds().includes(provider)
+      ? gateway.describeProvider(provider).capabilities.fixedOverheadTokens
+      : 0;
   }
 
   async #refineWithModel(

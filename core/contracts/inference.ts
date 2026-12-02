@@ -80,8 +80,17 @@ export interface AdapterCapabilities {
    * workspace does not let out is not sent to it.
    */
   location: 'local' | 'external';
-  /** Input tokens the adapter adds on its own to every call (measured, not guessed). */
+  /**
+   * Tokens every model call costs before anything of the request: the instructions and the
+   * tools the adapter or its CLI send on their own (measured, not guessed). An agent pays
+   * them once per model call it makes, so a budget sized for the work alone does not hold it.
+   */
   fixedOverheadTokens: number;
+  /**
+   * The provider is an agent that reads and edits files by itself, inside the working
+   * directory it is given, instead of answering with the edits for HDP to apply.
+   */
+  workspaceAgent?: boolean;
   notes: string[];
 }
 

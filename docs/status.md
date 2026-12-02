@@ -16,7 +16,7 @@ Cada entregable de la sección 23.2 de la especificación, con su estado real:
 | Task Classification T0–T6, taxonomía y riesgo | Verificado |
 | Repository Scope R0–R5 con read/write/verify | Verificado |
 | Abstracciones Workspace y Repository (0, 1 y N) | Verificado |
-| Inference Gateway con proveedor simulado y primer adaptador | Verificado. Adaptadores reales: Claude CLI en modo `monitored` y `anthropic-api` en modo `strict`, este probado contra un servidor que imita la API y nunca contra el servicio (D-02, ADR-018) |
+| Inference Gateway con proveedor simulado y primer adaptador | Verificado. Adaptadores reales: los CLI con suscripción, Claude (`claude-code`) y Codex (`codex`), en modo `monitored` (D-02, ADR-018) |
 | Token Ledger, reservas atómicas, incertidumbre, cancelación, cuotas | Verificado |
 | Baseline de consumo, harness tax y tests adversariales | Verificado |
 
@@ -76,7 +76,7 @@ Cada entregable de la sección 23.2 de la especificación, con su estado real:
 
 | Entregable | Estado |
 |---|---|
-| Agent Adapters con capability handshake y modos strict/monitored explícitos | Verificado: `native-governed` (strict) y `claude-code-agent` (monitored con consentimiento; rechazado bajo strict), leído turno a turno y detenido donde termina el presupuesto. Dos ejecuciones reales con el Claude CLI 2.1.334: con 15.000 tokens se detuvo en 12.901; con 40.000 terminó y verificó en 22.052 (D-11, L-46, ADR-018) |
+| Agent Adapters con capability handshake y modos strict/monitored explícitos | Verificado: `native-governed` (strict), `claude-code-agent` y `codex-agent` (monitored con consentimiento; rechazados bajo strict). El agente se detiene donde termina el presupuesto, y el presupuesto permite lo que cada llamada del CLI relee. Ejecuciones reales de la misma corrección: Claude 2.1.334 terminó y verificó con 22.297 tokens; Codex 0.172.0, con 175.868 (D-11, L-46, L-142, ADR-018) |
 | Adaptive Planning con plan versionado y scope validado | Verificado: solo desde el tier configurado o para features; el plan se valida contra el alcance y los criterios y se rechaza con motivos (L-48) |
 | Reflection basada en evidencia y reparación dirigida | Verificado: el siguiente intento recibe los hallazgos del motor de verificación, no una autoevaluación del agente |
 | Durable Execution: state machine, checkpoints, handoff, cancel/recovery | Verificado, incluido `kill -9` a mitad de inferencia y reanudación en otro proceso (L-49) |
@@ -260,17 +260,25 @@ las ampliaciones de 015 y 016.
 | Journal y harness vigente | Journal encadenado por hash y comparado con copias y anclas; `hdp maintenance restore`; una sola tabla de patrones de credenciales; `verify`, herramientas, tareas y runs se niegan con un harness desviado de su lockfile o de la configuración del disco | `b1f3f2d` |
 | Aislamiento | Sandbox del sistema operativo en macOS para checks, Code Mode y plugins; `execution.sandbox.mode: auto`; una instalación por defecto puede certificarse | `0958994` |
 | Medir con ruido | Repeticiones por escenario en experimentos y evaluaciones de skills; con un proveedor no determinista, menos de 3 repeticiones dejan inconclusa una comparación favorable; presupuesto por brazo | `af0f1e5` |
-| Proveedor estricto y agente acotado | `anthropic-api` (`strict`); el agente del CLI se lee turno a turno y se detiene donde termina el presupuesto; el optimizador no envía experiencias fuera sin permiso; memoria verificada en el contexto de la tarea; el check de un incidente se propone al perfil de calidad | `0f0a0bd` |
+| Agente acotado y contexto con memoria | El agente del CLI se lee turno a turno y se detiene donde termina el presupuesto; el optimizador no envía experiencias fuera sin permiso; memoria verificada en el contexto de la tarea; el check de un incidente se propone al perfil de calidad. (Incluía un proveedor por API, retirado después) | `0f0a0bd` |
 | Personas | `hdp grant list/revoke`, `hdp repo revoke`, `hdp budget unblock`; separación de funciones opcional; registries aprobados que solo se estrechan; `hdp lifecycle report --within`; evidencia de un lote que caduca si cambia el perfil o la receta; una salida larga nombra lo que falló | `3ce6c1f` |
+| CLI con suscripción | Adaptador del Codex CLI (`codex`, `codex-agent`); `agents.runs` nombra al que ejecuta las tareas; el presupuesto de una tarea permite lo que cada llamada del CLI relee; se retira el proveedor por API | este commit |
 
-Suite al cerrar: **906 pruebas, 903 pasan, 0 fallan, 3 omitidas** (las del sandbox de
+Suite al cerrar: **905 pruebas, 902 pasan, 0 fallan, 3 omitidas** (las del sandbox de
 contenedor: Docker no responde en esta máquina). `pnpm check` sin errores.
 
-Ejecuciones reales (gastan suscripción; solo estas dos): la corrección T2 de
-`fixtures/scheduling` con `claude-code-agent`. Con 15.000 tokens autorizados el agente se
-detuvo tras 2 turnos en 12.901 tokens (antes del cambio gastó 24.549). Con 40.000 terminó y
-verificó en 4 turnos y 22.052 tokens.
+Ejecuciones reales (gastan suscripción), todas la corrección T2 de `fixtures/scheduling`:
 
-Lo que no se hizo y por qué: nada que requiera credenciales, instalar software, publicar o
-gastar la suscripción a escala. La lista está en «Lo que solo puede hacer el responsable» de
+| CLI | Autorizado | Resultado | Tokens brutos |
+|---|---|---|---|
+| Claude | 15.000 | detenido por presupuesto tras 2 turnos | 12.901 |
+| Claude | 40.000 | terminado y verificado, 4 turnos | 22.052 |
+| Claude, presupuesto por defecto | 45.800 | terminado y verificado, 4 turnos | 22.297 |
+| Codex, presupuesto por defecto | 161.400 | terminado y verificado; pasó el límite | 175.868 |
+
+Tras la de Codex el presupuesto por defecto suma también el contexto que el agente relee
+(T2 con Codex: 209.400); esa cifra no se volvió a ejecutar.
+
+Lo que no se hizo y por qué: nada que requiera instalar software, publicar o gastar la
+suscripción a escala. La lista está en «Lo que solo puede hacer el responsable» de
 `docs/backlog.md`.
