@@ -2,7 +2,8 @@
   "name": "hdp",
   "version": "0.1.0",
   "private": true,
-  "description": "Harness Development Platform — MVP 1: Trusted Resource Kernel",
+  "license": "UNLICENSED",
+  "description": "Harness Development Platform (HDP) 9.0",
   "type": "module",
   "engines": {
     "node": ">=26"

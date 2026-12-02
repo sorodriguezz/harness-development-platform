@@ -16,7 +16,7 @@ Cada entregable de la sección 23.2 de la especificación, con su estado real:
 | Task Classification T0–T6, taxonomía y riesgo | Verificado |
 | Repository Scope R0–R5 con read/write/verify | Verificado |
 | Abstracciones Workspace y Repository (0, 1 y N) | Verificado |
-| Inference Gateway con proveedor simulado y primer adaptador | Verificado. Adaptador real: Claude CLI en modo `monitored` (D-02) |
+| Inference Gateway con proveedor simulado y primer adaptador | Verificado. Adaptadores reales: Claude CLI en modo `monitored` y `anthropic-api` en modo `strict`, este probado contra un servidor que imita la API y nunca contra el servicio (D-02, ADR-018) |
 | Token Ledger, reservas atómicas, incertidumbre, cancelación, cuotas | Verificado |
 | Baseline de consumo, harness tax y tests adversariales | Verificado |
 
@@ -31,7 +31,7 @@ Cada entregable de la sección 23.2 de la especificación, con su estado real:
 | Quality Gates: typecheck, lint, test, arquitectura, mutación según riesgo | Verificado. Complejidad y duplicación solo como comandos del perfil (L-15) |
 | Evidence Store, hash del candidato y resultados | Verificado |
 | Risk-Based Verification, baseline y legacy ratchet | Verificado |
-| Sandbox para ejecutar checks | Verificado: `process` y `container` (D-06, L-20) |
+| Sandbox para ejecutar checks | Verificado: `process`, `os` (macOS) y `container`; por defecto `auto`, el más fuerte disponible (D-06, L-20, ADR-016) |
 
 ## MVP 3 — Repository & System Intelligence
 
@@ -76,7 +76,7 @@ Cada entregable de la sección 23.2 de la especificación, con su estado real:
 
 | Entregable | Estado |
 |---|---|
-| Agent Adapters con capability handshake y modos strict/monitored explícitos | Verificado: `native-governed` (strict) y `claude-code-agent` (monitored con consentimiento; rechazado bajo strict). Una ejecución real con el Claude CLI 2.1.334 completó el fixture (L-45, L-46) |
+| Agent Adapters con capability handshake y modos strict/monitored explícitos | Verificado: `native-governed` (strict) y `claude-code-agent` (monitored con consentimiento; rechazado bajo strict), leído turno a turno y detenido donde termina el presupuesto. Dos ejecuciones reales con el Claude CLI 2.1.334: con 15.000 tokens se detuvo en 12.901; con 40.000 terminó y verificó en 22.052 (D-11, L-46, ADR-018) |
 | Adaptive Planning con plan versionado y scope validado | Verificado: solo desde el tier configurado o para features; el plan se valida contra el alcance y los criterios y se rechaza con motivos (L-48) |
 | Reflection basada en evidencia y reparación dirigida | Verificado: el siguiente intento recibe los hallazgos del motor de verificación, no una autoevaluación del agente |
 | Durable Execution: state machine, checkpoints, handoff, cancel/recovery | Verificado, incluido `kill -9` a mitad de inferencia y reanudación en otro proceso (L-49) |
@@ -173,7 +173,7 @@ eventos de revocación; ahora la segunda es un conflicto.
 | Entregable | Estado |
 |---|---|
 | Version-aware Skill Registry y Skill Router/Composition | Verificado: versiones de cada skill con su texto exacto y estado (`candidate`, `validated`, `active`, `stale`, `quarantined`, `deprecated`, `archived`); composición con `extends`; selección por tarea según categoría, tier, repositorios y versiones de tecnología de los repositorios que la tarea cambia; una skill fuera de uso no se carga y se dice por qué |
-| System Memory con namespaces, procedencia y lifecycle | Parcial: registros con namespace, fuentes, clasificación, vencimiento, estados y dependencias; credenciales eliminadas y registro en cuarentena; verificación solo con una fuente; promoción a un alcance mayor por una persona y limitada por la clasificación; lectura por namespace con el permiso del repositorio. Búsqueda léxica. **No se inyecta** en el contexto de las tareas (L-110) |
+| System Memory con namespaces, procedencia y lifecycle | Verificado: registros con namespace, fuentes, clasificación, vencimiento, estados y dependencias; credenciales eliminadas y registro en cuarentena; verificación solo con una fuente; promoción a un alcance mayor por una persona y limitada por la clasificación; lectura por namespace con el permiso del repositorio. La memoria verificada y pertinente entra al contexto de la tarea con presupuesto propio y marcada como recuerdo, no como regla (`context.memory`). La búsqueda es léxica |
 | Knowledge Dependency Graph e invalidación selectiva | Verificado para skills y memoria: hechos de tecnología (versiones en uso en repositorios legibles) y de fuentes de knowledge (digest); solo se toca lo que depende de un hecho que cambió, sin modelo. Snippets, plantillas, packs y recetas no están en el grafo (L-118) |
 | SkillOpt Adapter con SkillOpt-Sleep y Dataset Builder | Equivalente local: puerto `SkillOptimizer` con un optimizador reflexivo propio que pasa por el `InferenceGateway`; Dataset Builder verificado (reparto determinista por escenario, holdout primero, fijado en el candidato). SkillOpt no está integrado (D-32, L-106) |
 | Cross-repo Experience Replay, sandbox y snapshots exactos | Parcial: cada escenario se repite desde los commits exactos del run original, en copia aislada y sin aplicar nada, con el oráculo protegido leído de ese commit. Verificado con escenarios de un repositorio; las experiencias de varios repositorios (namespace de sistema) están implementadas y no ejercitadas de extremo a extremo (L-115) |
@@ -211,8 +211,8 @@ Guardar memoria en el namespace de un repositorio no exigía poder leerlo.
 | Engineering Efficiency Benchmark y evaluaciones de tecnologías | Parcial: suite semilla de 6 tareas (una por grupo) con checks que fallan antes y pasan con la solución de referencia, comparación de variantes del harness, y 10 casos de decisiones de tecnología sobre fixtures fechados. No es el benchmark de 300 tareas de la especificación y nunca se ha ejecutado con un modelo real (D-37, D-38, L-133, L-135) |
 | Multi-Repository Benchmark y pruebas 1→N | Parcial: la misma tarea local con 1, 10 y 100 repositorios registrados cuesta los mismos tokens y llamadas, y el impacto de un cambio de contrato encuentra a todos los consumidores (recall y precisión 1). No hay benchmark de tareas que cambien varios repositorios (L-134) |
 | Production Feedback y reproducción segura de incidentes | Equivalente local: informe `IncidentReport` importado desde un archivo, sin credenciales; reproducción del check en copia desechable dentro del sandbox, decidida por el código de salida; tarea de corrección que protege el check; fix verificado con el mismo check. Sin adaptadores de plataformas de incidentes, OpenTelemetry ni Prometheus (D-36, L-128, L-138) |
-| Self-Maintenance de runtime, adapters, modelos, packs y fuentes | Parcial: informe de lo obsoleto, redundante o poco confiable (copias de repeticiones, memoria vencida, skills no cargables/redundantes/sin uso, verificadores inestables, deriva del lockfile, problemas de extensiones, reservas inciertas, adaptadores no disponibles), limpieza acotada al directorio de estado, y copia verificada del estado. No detecta versiones nuevas de modelos, adaptadores ni del runtime; restaurar una copia es manual (L-129, L-139) |
-| Security Audit, adversarial evaluation y certificación completa | Parcial: `hdp audit system` con 15 controles sobre los invariantes del kernel, comprobados desde el estado, y pruebas adversariales de manipulación. **No hay certificación completa**: una instalación por defecto termina `not-certified` (sin lockfile y con sandbox de proceso hay dos controles no verificables) y el journal no está firmado (D-40, L-130) |
+| Self-Maintenance de runtime, adapters, modelos, packs y fuentes | Parcial: informe de lo obsoleto, redundante o poco confiable (copias de repeticiones, memoria vencida, skills no cargables/redundantes/sin uso, verificadores inestables, deriva del lockfile, problemas de extensiones, reservas inciertas, adaptadores no disponibles), limpieza acotada al directorio de estado, y copia verificada del estado con `hdp maintenance restore`. No detecta versiones nuevas de modelos, adaptadores ni del runtime (L-139) |
+| Security Audit, adversarial evaluation y certificación completa | Verificado: `hdp audit system` con 15 controles sobre los invariantes del kernel, comprobados desde el estado, y pruebas adversariales de manipulación. El journal es una cadena de hashes que se compara con copias y anclas. En macOS una instalación por defecto certifica tras `hdp harness build` y `hdp maintenance backup`. Certificar dice que el estado es coherente con los invariantes, no que el código producido sea correcto (D-40, ADR-019) |
 | Longitudinal Evaluation, promoción controlada, rollback y simplificación | Verificado: promover es de una persona y exige un resultado elegible y vigente sobre el holdout; conserva comentarios del archivo y reconstruye `harness.lock`; rollback restaura el texto exacto (o la ausencia de archivo); lo promovido se vuelve a medir y, si ya no se sostiene, se recomienda el rollback; una ablation elegible se lista como simplificación |
 
 Definition of Done, como pruebas (`tests/e2e/meta-harness.test.ts`, 31 casos;
@@ -233,7 +233,7 @@ determinista guionizado; ninguna llamada real a un modelo.
 
 **Auditoría del sistema completo:** [`docs/audit-v9.0.md`](audit-v9.0.md). Conclusión: la
 v9.0 **no se declara implementada por completo**; se declara qué está verificado, qué es un
-equivalente local, qué es parcial y qué depende de decisiones del responsable.
+equivalente local, qué es parcial y qué necesita una acción del responsable.
 
 Correcciones hechas al escribir las pruebas de este MVP: `tsconfig.json` no incluía
 `engineering`, `execution`, `learning`, `technology`, `context` ni `meta-harness`: su código
@@ -248,3 +248,29 @@ incidente se creaba antes de que su check estuviera en un commit, y el run lo ve
 archivo protegido borrado; ahora la tarea se crea con el check ya confirmado. Un control de
 auditoría fallido podía no decir qué hacer. La prueba de arquitectura tomaba por imports
 las cadenas de los fixtures del benchmark.
+
+## Después de los 12 MVP — decisiones delegadas (2026-12-02)
+
+El responsable delegó las 43 decisiones pendientes y las mejoras propuestas. Qué se decidió
+y por qué está en [`docs/backlog.md`](backlog.md); lo estructural, en los ADR 018 a 020 y en
+las ampliaciones de 015 y 016.
+
+| Incremento | Qué cambió | Commit |
+|---|---|---|
+| Journal y harness vigente | Journal encadenado por hash y comparado con copias y anclas; `hdp maintenance restore`; una sola tabla de patrones de credenciales; `verify`, herramientas, tareas y runs se niegan con un harness desviado de su lockfile o de la configuración del disco | `b1f3f2d` |
+| Aislamiento | Sandbox del sistema operativo en macOS para checks, Code Mode y plugins; `execution.sandbox.mode: auto`; una instalación por defecto puede certificarse | `0958994` |
+| Medir con ruido | Repeticiones por escenario en experimentos y evaluaciones de skills; con un proveedor no determinista, menos de 3 repeticiones dejan inconclusa una comparación favorable; presupuesto por brazo | `af0f1e5` |
+| Proveedor estricto y agente acotado | `anthropic-api` (`strict`); el agente del CLI se lee turno a turno y se detiene donde termina el presupuesto; el optimizador no envía experiencias fuera sin permiso; memoria verificada en el contexto de la tarea; el check de un incidente se propone al perfil de calidad | `0f0a0bd` |
+| Personas | `hdp grant list/revoke`, `hdp repo revoke`, `hdp budget unblock`; separación de funciones opcional; registries aprobados que solo se estrechan; `hdp lifecycle report --within`; evidencia de un lote que caduca si cambia el perfil o la receta; una salida larga nombra lo que falló | `3ce6c1f` |
+
+Suite al cerrar: **906 pruebas, 903 pasan, 0 fallan, 3 omitidas** (las del sandbox de
+contenedor: Docker no responde en esta máquina). `pnpm check` sin errores.
+
+Ejecuciones reales (gastan suscripción; solo estas dos): la corrección T2 de
+`fixtures/scheduling` con `claude-code-agent`. Con 15.000 tokens autorizados el agente se
+detuvo tras 2 turnos en 12.901 tokens (antes del cambio gastó 24.549). Con 40.000 terminó y
+verificó en 4 turnos y 22.052 tokens.
+
+Lo que no se hizo y por qué: nada que requiera credenciales, instalar software, publicar o
+gastar la suscripción a escala. La lista está en «Lo que solo puede hacer el responsable» de
+`docs/backlog.md`.

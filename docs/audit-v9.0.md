@@ -1,45 +1,50 @@
 # Auditoría de HDP v9.0
 
-**Fecha:** 2026-12-02 · **Alcance:** los 12 MVP de la sección 23.2 de
-`docs/design/HDP_v9.0_Master_Specification.md` · **Exigida por:** el Definition of Done del
-MVP 12 («auditar todo el sistema antes de declarar v9.0 implementado»).
+**Fecha:** 2026-12-02, revisada el mismo día tras las decisiones delegadas · **Alcance:** los
+12 MVP de la sección 23.2 de `docs/design/HDP_v9.0_Master_Specification.md` · **Exigida
+por:** el Definition of Done del MVP 12 («auditar todo el sistema antes de declarar v9.0
+implementado»).
 
 ## Conclusión
 
-**La v9.0 no se declara implementada por completo.**
+**La v9.0 no se declara implementada por completo.** Lo que falta ya no es construir: es
+validarla con un modelo real a escala y en entornos que esta máquina no tiene.
 
 Lo que sí se puede afirmar, con pruebas que lo respaldan:
 
 - Los 12 MVP tienen su Definition of Done escrito como pruebas, y esas pruebas pasan.
-- De los 92 entregables de la sección 23.2: **70 verificados**, **6 equivalentes locales**
+- De los 92 entregables de la sección 23.2: **72 verificados**, **6 equivalentes locales**
   (el puerto existe y hay una implementación propia probada; el adaptador externo que nombra
-  la especificación no), **16 parciales** y **0 pendientes**.
+  la especificación no), **14 parciales** y **0 pendientes**.
 - Los invariantes del kernel K-01 a K-14 están cubiertos por pruebas, y 11 de ellos además por
   un control que se evalúa sobre una instalación real (`hdp audit system`).
+- Existe un proveedor de inferencia `strict` real (`anthropic-api`), el código candidato se
+  ejecuta aislado por el sistema operativo en macOS, el journal es una cadena de hashes y una
+  instalación por defecto puede certificarse.
+- El agente real ya no gasta sin techo: con 15.000 tokens autorizados se detuvo en 12.901
+  (antes, 24.549).
 
 Lo que impide declararla implementada:
 
-1. **Ningún pipeline completo se ha ejecutado con un modelo real.** Solo hay dos
-   comprobaciones reales con el Claude CLI: el *spike* del adaptador de un turno (MVP 1) y una
-   corrección T2 con el adaptador agéntico (MVP 6), que gastó 24.549 tokens con 15.000
-   autorizados (D-11). Aprendizaje, experimentos y benchmarks solo se han ejecutado con el
-   proveedor determinista guionizado: prueban el mecanismo, no el beneficio (D-34, D-37).
-2. **No existe un proveedor `strict` real.** El único proveedor real es el Claude CLI, que
-   solo puede correr `monitored` (D-02). Todas las garantías estrictas de presupuesto están
-   demostradas con el proveedor determinista.
+1. **Ningún pipeline completo se ha ejecutado con un modelo real.** Hay cuatro comprobaciones
+   reales con el Claude CLI: el *spike* del adaptador de un turno (MVP 1) y tres correcciones
+   T2 con el adaptador agéntico (una en el MVP 6 y dos el 2026-12-02, una detenida por
+   presupuesto y otra terminada y verificada con 22.052 tokens). Aprendizaje, experimentos y
+   benchmarks solo se han ejecutado con el proveedor determinista guionizado: prueban el
+   mecanismo, no el beneficio (D-37).
+2. **El proveedor `strict` real no se ha ejecutado contra el servicio.** `anthropic-api` está
+   probado contra un servidor local que imita la API; no hay clave en esta máquina (D-02).
 3. **Los adaptadores externos que nombra la especificación no están.** Context7, GitHub/GitLab,
    Renovate, OpenRewrite, SkillOpt, endoflife.date contra el servicio real, verificadores de
-   contratos (oasdiff, Buf, Pact), Sigstore/SLSA, plataformas de incidentes y telemetría. Cada
-   uno tiene un equivalente local o queda declarado como no cubierto, y una decisión abierta.
+   contratos (oasdiff, Buf, Pact), Sigstore/SLSA, plataformas de incidentes y telemetría. Se
+   decidió mantener el equivalente local de cada uno y cuándo convendría cambiarlo
+   (`docs/backlog.md`).
 4. **Hay entorno que esta máquina no tiene.** Docker está apagado: 3 pruebas del sandbox de
-   contenedor se omiten y los plugins ejecutables solo se han probado por la vía de confianza
-   explícita. No hay JDK ni Maven: los comandos del pack de Java se ejecutan contra un doble
-   que no compila nada (D-21). Solo se ha probado en macOS (D-03).
+   contenedor se omiten. No hay JDK ni Maven: los comandos del pack de Java se ejecutan contra
+   un doble que no compila nada (D-21). Solo se ha probado en macOS (D-03).
 5. **Las fuentes en línea no se han contactado desde la suite.** El modo por defecto es
    `offline`; OSV se comprobó en vivo una vez (MVP 4) con paquetes públicos, el resto se
-   prueba con fixtures y respuestas simuladas.
-6. **La instalación auditada no es certificable.** `hdp audit system` termina
-   `not-certified` por defecto (ver abajo).
+   prueba con fixtures y respuestas simuladas (D-10).
 
 ## Método
 
@@ -47,8 +52,8 @@ Lo que impide declararla implementada:
   Definition of Done y qué queda fuera; el detalle por entregable está en `docs/status.md`.
 - `pnpm check` (`tsc --noEmit` sobre todas las áreas, incluidas sus pruebas, y Biome): sin
   errores.
-- `pnpm test`: **785 pruebas, 782 pasan, 0 fallan, 3 omitidas** (las tres del sandbox de
-  contenedor, porque el demonio de Docker no responde). Ninguna gasta tokens.
+- `pnpm test`: **906 pruebas, 903 pasan, 0 fallan, 3 omitidas** (las tres del sandbox de
+  contenedor, porque el demonio de Docker no responde). Ninguna gasta tokens ni usa la red.
 - `tests/architecture/boundaries.test.ts` hace cumplir la dirección de dependencias: `core`
   no importa nada de fuera, ningún módulo salvo `platform/harness-factory` conoce un
   adaptador concreto y el núcleo no nombra ningún lenguaje.
@@ -61,8 +66,8 @@ el producto; las correcciones están al final de la sección de cada MVP en `doc
 
 | MVP | Verificado | Equivalente local | Parcial | Lo que queda fuera |
 |---|---|---|---|---|
-| 1 Trusted Resource Kernel | 7 | – | – | Proveedor real solo `monitored` (D-02) |
-| 2 Engineering Foundation | 8 | – | – | Complejidad y duplicación solo como comandos del perfil; sandbox de contenedor sin ejecutar aquí |
+| 1 Trusted Resource Kernel | 7 | – | – | Proveedor `strict` real sin ejecutar contra el servicio (D-02) |
+| 2 Engineering Foundation | 8 | – | – | Complejidad y duplicación solo como comandos del perfil; sandbox de contenedor sin ejecutar aquí (el del sistema operativo sí) |
 | 3 Repository & System Intelligence | 8 | – | – | Grafo solo de relaciones declaradas, `package.json` y rutas OpenAPI; orígenes remotos sin probar (D-08) |
 | 4 Technology Intelligence | 6 | – | 2 | Adaptador de Context7 (D-09); detección de uso de APIs deprecadas |
 | 5 Context OS | 7 | – | 1 | Gestión de caché por proveedor |
@@ -71,9 +76,9 @@ el producto; las correcciones están al final de la sección de cada MVP en `doc
 | 8 Cross-Repository Coordination | 6 | 2 | – | Host de código real y PR (D-16); entorno de integración con servicios (D-18) |
 | 9 Extensible Platform | 7 | – | 1 | Pack de Java sin toolchain real (D-21); registry y firma de packs (D-23) |
 | 10 Continuous Technology Lifecycle | 3 | 2 | 2 | Renovate y OpenRewrite (D-26); SBOM por artefacto y ambiente; firmas y procedencia (D-28) |
-| 11 Self-Evolving Skills | 3 | 1 | 3 | SkillOpt (D-32); memoria no inyectada en tareas (L-110); sin variantes por modelo |
-| 12 Meta-Harness | 1 | 1 | 6 | Benchmark de 300 tareas (D-38); adaptadores de incidentes (D-36); certificación (D-40) |
-| **Total (92)** | **70** | **6** | **16** | |
+| 11 Self-Evolving Skills | 4 | 1 | 2 | SkillOpt (D-32); sin variantes por modelo; experiencias de varios repositorios sin ejercitar de extremo a extremo |
+| 12 Meta-Harness | 2 | 1 | 5 | Benchmark de 300 tareas (D-38); adaptadores de incidentes (D-36); nada medido con un modelo real (D-37) |
+| **Total (92)** | **72** | **6** | **14** | |
 
 ## Invariantes del kernel
 
@@ -99,59 +104,66 @@ de una instalación: no dejan un rastro que se pueda auditar después.
 
 ## Auditoría de una instalación
 
-`hdp audit system` sobre un workspace por defecto (sin `harness.lock`, sandbox de proceso,
-proveedor determinista), después de ejecutar tareas, un experimento y sus repeticiones:
+`hdp audit system` sobre un workspace por defecto en macOS (proveedor determinista, sandbox
+del sistema operativo elegido por `auto`):
 
 ```
-NOT-CERTIFIED: 13 passed, 0 failed, 2 not verifiable
-AUD-07  NOT-VERIFIABLE  there is no harness.lock: nothing is pinned
-AUD-09  NOT-VERIFIABLE  checks run as a process of this user, with a clean environment
+hdp audit system                             NOT-CERTIFIED: 13 passed, 0 failed, 2 not verifiable
+  AUD-07  NOT-VERIFIABLE  there is no harness.lock: nothing is pinned
+  AUD-11  NOT-VERIFIABLE  there is no copy or anchor to compare with
+hdp harness build && hdp audit system        NOT-CERTIFIED: 14 passed, 0 failed, 1 not verifiable
+hdp maintenance backup && hdp audit system   CERTIFIED: 15 passed, 0 failed, 0 not verifiable
 ```
 
-Con `hdp harness build`, AUD-07 pasa. AUD-09 solo pasa con `execution.sandbox.mode:
-container` y Docker disponible, cosa que en esta máquina no se pudo ejercitar. Con un
-proveedor `monitored` consentido (el Claude CLI), AUD-03 también queda `not-verifiable`. Es
-decir: **con el proveedor real que el proyecto usa hoy, ninguna instalación es
-certificable**, y eso es coherente con la especificación (§13.5), no un defecto de la
-auditoría. Qué se exige para certificar es la decisión D-40.
+Certificar exige que los 15 controles pasen (D-40, ADR-019). No certifica:
+
+- una instalación con un proveedor `monitored` consentido (el Claude CLI): AUD-03 queda «no
+  verificable», porque su consumo se conoce después y no se limita antes. Es coherente con la
+  especificación (§13.5), no un defecto de la auditoría;
+- una instalación sin sandbox del sistema operativo ni contenedor: AUD-09 queda «no
+  verificable».
+
+Certificar dice que el estado es coherente con los invariantes del kernel. No dice que el
+código producido sea correcto ni que HDP ahorre tokens: eso lo miden los benchmarks, que no
+se han ejecutado con un modelo real.
 
 Las pruebas adversariales (`tests/adversarial/meta-harness.test.ts`) escriben en el estado
 por fuera de las reglas —una versión del harness marcada como instalada sin resultado, un
 presupuesto por encima de su límite, una ampliación atribuida a un agente, una credencial en
-el journal, un evento borrado— y la auditoría encuentra cada una. Límite conocido: el journal
-no está firmado; una reescritura cuidadosa por quien es dueño del archivo no se detecta
-(L-130).
+el journal, un evento borrado, un journal reescrito desde un evento en adelante— y la
+auditoría encuentra cada una. Límite conocido: quien puede reescribir el journal entero y
+también todas las copias y anclas no se detecta; por eso un ancla debe guardarse fuera de la
+máquina.
 
 ## Lo que no se ha hecho y la especificación pide
 
 | Tema | Estado | Decisión |
 |---|---|---|
-| Proveedor de inferencia `strict` real | No existe | D-02 |
-| Pipeline con modelo real (aprendizaje, experimentos, benchmarks) | Nunca ejecutado | D-34, D-37 |
-| Presupuestos por tier calibrados | Valores de partida de la especificación | D-04, D-11 |
+| Proveedor de inferencia `strict` real | Implementado; sin ejecutar contra el servicio (falta la clave) | D-02 |
+| Pipeline con modelo real (aprendizaje, experimentos, benchmarks) | Nunca ejecutado; el mecanismo de repeticiones y ruido está listo | D-34, D-37 |
+| Presupuestos por tier calibrados | Valores de la especificación; ya se pueden medir con un experimento. Una medición real: T2 no alcanza para el agente del CLI | D-04, D-11 |
 | Publicar ramas y PR en un host de código | Host local | D-16 |
-| Context7 | Puerto y fallback a tipos instalados | D-09 |
+| Context7 | Puerto y documentación desde el paquete instalado | D-09 |
 | Fuentes en línea (registry, OSV, endoflife.date) como modo normal | `offline` por defecto | D-10, D-27 |
 | Renovate, OpenRewrite | Equivalentes propios | D-26 |
 | SkillOpt; DSPy, GEPA, ACE | Optimizador propio; nada para el harness | D-32, D-41 |
 | Firmas y procedencia (Sigstore, SLSA) | No se verifican; el informe lo dice | D-28 |
-| Sandbox de contenedor como frontera exigida | Implementado, sin ejecutar aquí | D-06, D-13, D-22 |
+| Sandbox de contenedor | Implementado, sin ejecutar aquí; en macOS aísla el sistema operativo | D-06, D-13, D-22 |
 | Toolchain de Java | Doble de pruebas | D-21 |
 | Benchmark de eficiencia de 300 tareas | Suite semilla de 6 | D-38 |
 | Incidentes y telemetría de producción | Importación desde archivo | D-36 |
-| Separación de funciones en aprobaciones | Un solo usuario local | D-07, D-17, D-33, D-39 |
-| Commits del trabajo de los MVP 2–12 | Sin confirmar en el árbol de trabajo | D-05 |
+| Separación de funciones en aprobaciones | Opcional, con identidad afirmada y no autenticada; no cubre excepciones de seguridad | D-07, D-17, D-30, D-33, D-39 |
 
 ## Qué haría falta para declararla
 
-En orden de lo que más cambia la conclusión:
+En orden de lo que más cambia la conclusión. Todo requiere una acción del responsable:
 
-1. Decidir el proveedor real y su modo (D-02) y ejecutar con él, al menos una vez y con un
-   presupuesto acordado, el benchmark de eficiencia y un experimento (D-37).
-2. Encender Docker e instalar un JDK para ejecutar las pruebas omitidas y el pack de Java de
-   verdad (D-06, D-21).
-3. Decidir qué adaptadores externos se integran y cuáles se dan por cubiertos con el
-   equivalente local (D-09, D-16, D-26, D-32, D-36).
-4. Decidir qué significa «certificado» (D-40) y si las aprobaciones exigen una segunda
-   persona (D-07).
-5. Revisar y confirmar en git el trabajo de los MVP 2–12 (D-05).
+1. Autorizar un gasto de suscripción (o de API) y ejecutar con un modelo real el benchmark de
+   eficiencia y un experimento con 3 o más repeticiones por escenario (D-37).
+2. Poner una `ANTHROPIC_API_KEY` y ejecutar una tarea con `anthropic-api` contra el servicio
+   (D-02).
+3. Instalar un JDK para ejecutar el pack de Java de verdad, y encender Docker para las tres
+   pruebas omitidas (D-21, D-06).
+4. Probar en Linux (D-03).
+5. Decidir, cuando haya un equipo y un host de código, qué adaptadores externos se integran
+   (D-16, D-36) y si hace falta identidad autenticada para la separación de funciones.

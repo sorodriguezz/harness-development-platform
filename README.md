@@ -9,7 +9,7 @@ Este repositorio la implementa por incrementos verticales.
 ## Estado
 
 El estado de cada entregable está en [`docs/status.md`](docs/status.md) y los límites,
-mejoras y decisiones pendientes en [`docs/backlog.md`](docs/backlog.md).
+mejoras y decisiones tomadas en [`docs/backlog.md`](docs/backlog.md).
 
 **MVP 1 — Trusted Resource Kernel**: una operación gobernada, con identidad, límites, estado
 y presupuesto, sin acoplamiento a un repositorio.
@@ -283,9 +283,11 @@ apartados desde los commits exactos, en copias aisladas; el veredicto es del mot
 regresión lo rechaza, una repetición que no se pudo completar deja la evaluación inconclusa,
 y promover exige que la evaluación siga describiendo el mismo texto, la misma versión
 instalada, las mismas políticas y el mismo modelo. El pipeline tiene su propio presupuesto
-(`skills.optimization.trainingBudget`). SkillOpt no está integrado (D-32), nada se ha
-ejecutado con un modelo real (D-34) y la memoria todavía no se inyecta en el contexto de las
-tareas (L-110). Las decisiones están en
+(`skills.optimization.trainingBudget`). La memoria verificada y pertinente entra al contexto
+de la tarea, marcada como recuerdo y con presupuesto propio (`context.memory`). El
+optimizador no envía experiencias a un modelo fuera de la máquina salvo
+`skills.optimization.allowExternalModel: true`. SkillOpt no está integrado (D-32) y nada de
+esto se ha ejecutado con un modelo real (D-37). Las decisiones están en
 [ADR-010](docs/adr/010-scoped-learning-and-skill-evaluation.md).
 
 **MVP 12 — Meta-Harness**: medir cambios al propio harness antes de instalarlos, y auditar
@@ -337,8 +339,11 @@ describiendo la misma configuración, las mismas políticas y el mismo modelo; c
 comentarios del archivo y reconstruye `harness.lock`. Lo promovido se puede volver a medir, y
 si ya no se sostiene se recomienda el rollback: nunca se ejecuta solo.
 
-La auditoría no certifica lo que no puede comprobar: una instalación sin `harness.lock` o con
-el sandbox de proceso termina `not-certified` (D-40). Todas las cifras de experimentos y
+La auditoría no certifica lo que no puede comprobar. En macOS una instalación por defecto
+certifica después de `hdp harness build` (fija el harness) y `hdp maintenance backup` (da algo
+con que comparar el journal); con un proveedor `monitored` consentido o sin aislamiento real
+termina `not-certified` ([ADR-019](docs/adr/019-tamper-evident-journal-and-certification.md)).
+Todas las cifras de experimentos y
 benchmarks salen del proveedor determinista guionizado: nada de esto se ha ejecutado con un
 modelo real (D-37), la suite de eficiencia tiene 6 tareas y no las 300 de la especificación
 (D-38), y no hay adaptadores de plataformas de incidentes ni de telemetría (D-36). Las
@@ -348,7 +353,10 @@ auditoría de la v9.0 completa en [`docs/audit-v9.0.md`](docs/audit-v9.0.md).
 ## Requisitos
 
 Node.js 26 o superior (ejecuta TypeScript directamente y trae SQLite), pnpm y git.
-El Claude CLI solo hace falta para el proveedor `claude-code`.
+El Claude CLI solo hace falta para los proveedores `claude-code` y `claude-code-agent`, y
+una `ANTHROPIC_API_KEY` solo para `anthropic-api`. En macOS el código candidato se ejecuta
+confinado por el sistema operativo; Docker es opcional
+([ADR-016](docs/adr/016-verification-sandbox.md)).
 
 ```bash
 pnpm install
@@ -413,6 +421,46 @@ hdp eval run baseline --provider claude-code # mide consumo real (gasta suscripc
 En modo `monitored` el uso es el que reporta el proveedor y la reserva previa es una
 estimación. Si el consumo real supera lo reservado queda registrado como incidente; nunca se
 promete un techo estricto. Los detalles medidos están en [ADR-005](docs/adr/005-inference-providers.md).
+
+El agente `claude-code-agent` (el que edita código en `hdp run`) se lee turno a turno y se
+detiene donde termina el presupuesto de la tarea. Cada turno del CLI cuesta unos 6.000 tokens
+antes de hacer nada, y una corrección pequeña midió 22.052: si lo usas, sube el presupuesto
+inicial del tier o pásalo por tarea.
+
+```yaml
+tasks:
+  tiers:
+    T2: { initialTokens: 30000 }
+```
+
+Para un techo estricto con un modelo real está `anthropic-api`, que usa la API con una clave
+(`ANTHROPIC_API_KEY`) en lugar de la suscripción: cuenta los tokens antes de llamar, limita
+la salida y no reintenta por su cuenta. Está probado contra un servidor que imita la API, no
+contra el servicio ([ADR-018](docs/adr/018-strict-provider-and-bounded-agent.md)).
+
+```bash
+hdp infer --task TASK-0001 --provider anthropic-api --prompt "..."
+```
+
+## Lo que decide una persona
+
+```bash
+hdp grant list                               # qué se concedió y a quién
+hdp repo revoke my-repo --access write       # quitar un permiso
+hdp budget unblock TASK-0001 --reason "..."  # abrir un presupuesto bloqueado por un incidente
+hdp maintenance backup                       # copia verificable del estado
+hdp audit system                             # los 15 controles; código 10 si no certifica
+```
+
+Si trabajan varias personas, `governance.separationOfDuties` hace que quien produjo algo no
+lo apruebe ([ADR-020](docs/adr/020-separation-of-duties.md)). Está apagado por defecto y la
+identidad es la cuenta del sistema operativo: no se autentica.
+
+```yaml
+governance:
+  separationOfDuties:
+    decisions: [delivery, change-set, skill-promotion, harness-promotion]
+```
 
 ## Garantías que hace cumplir el MVP 1
 

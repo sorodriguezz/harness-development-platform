@@ -69,3 +69,9 @@ pruebas de contrato del parser.
   puerto `ModelProvider` lo admite sin cambios en el kernel.
 - Estas mediciones dependen de la versión del CLI. Si cambia el formato del resultado, el
   parser lo rechaza (`format-changed`) y hay que repetir el spike.
+
+## Ampliación (2026-12-02)
+
+Existe un proveedor `strict` real, `anthropic-api`, y el agente del CLI se lee turno a turno
+y se detiene donde termina el presupuesto. Ver ADR-018.
+

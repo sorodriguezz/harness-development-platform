@@ -28,7 +28,8 @@ node apps/cli/main.ts --help
 - El veredicto de una verificación sale del motor (`engineering/verification`), a partir de
   códigos de salida y digests. Nunca de lo que diga un agente o un modelo.
 - Las pruebas van junto al código (`*.test.ts`); las de extremo a extremo y adversariales en
-  `tests/`. Usan el proveedor `native-governed` o `tests/support/fake-claude.ts`.
+  `tests/`. Usan el proveedor `native-governed`, `tests/support/fake-claude.ts` o
+  `tests/support/fake-anthropic-api.ts`. Ninguna prueba llama a un modelo real ni a la red.
 - No crear carpetas, stubs ni tablas para capacidades que el MVP activo no ejecuta y prueba.
 
 ## Registro de pendientes

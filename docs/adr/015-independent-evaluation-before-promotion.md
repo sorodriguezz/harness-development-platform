@@ -101,3 +101,22 @@
   candidato podría ajustarse a ellas. Los escenarios salen del trabajo real del workspace.
 - **Añadir el check de un incidente al perfil de calidad de forma automática.** Los comandos
   del perfil los aprueba una persona; el check se deja para revisión y commit (L-128, M-55).
+
+## Ampliación (2026-12-02): repetir antes de creer
+
+Decisiones D-35, D-39 y D-04.
+
+- Cada escenario se repite las veces configuradas (`metaHarness.experiments.repetitions`,
+  `skills.optimization.repetitions`; 1 por defecto, hasta 20).
+- Un candidato regresa donde se verifica menos veces que la configuración en uso en un mismo
+  escenario. Las diferencias de tokens se emparejan repetición a repetición. El intervalo de
+  la tasa de éxito es sobre escenarios, no sobre repeticiones: repetir no fabrica muestra.
+- Cada proveedor declara si es determinista. Con uno que no lo es, menos de 3 repeticiones
+  dejan **inconclusa** una comparación favorable: lo visto se registra y nada queda
+  esperando a una persona. Una regresión sí se cree con una sola repetición.
+- Un experimento que cambia `tasks.tiers` da a cada brazo el presupuesto de su propia
+  configuración; antes ambos recibían el de la tarea original y no medía nada.
+- Un candidato que solo hace más estricto un control, sin perder nada, es elegible.
+- Con `governance.separationOfDuties` promueve alguien distinto de quien escribió y midió
+  el candidato (ADR-020).
+
